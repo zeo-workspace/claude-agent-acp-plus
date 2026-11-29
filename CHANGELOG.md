@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.40.3](https://github.com/zeo-workspace/claude-agent-acp-plus/compare/v0.40.2...v0.40.3) (2026-11-29)
+
+
+### Bug Fixes
+
+* **deps:** newest compatible release of every dependency; minimatch override 11.0.9 ([#252](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/252)) ([a7e0f53](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/a7e0f5306c073d4201575dd97c38e99febc1b119))
+
+
+### Miscellaneous Chores
+
+* **deps:** bump the minor group across 1 directory with 6 updates ([#250](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/250)) ([e870010](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/e8700107f19525ce88c1db9bd65fc272dcb9cb9a))
+
+
+### Documentation
+
+* README versions from the lockfile; Zeo named as a client ([#249](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/249)) ([8da4939](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/8da493952bb773f26c8c55ac64c98b3c0900375d))
+
 ## [0.40.2](https://github.com/zeo-workspace/claude-agent-acp-plus/compare/v0.40.1...v0.40.2) (2026-11-25)
 
 
