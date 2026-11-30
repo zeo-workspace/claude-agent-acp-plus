@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.41.0](https://github.com/zeo-workspace/claude-agent-acp-plus/compare/v0.40.3...v0.41.0) (2026-11-30)
+
+
+### Features
+
+* **tasks:** one purpose tag that follows the execution ([#253](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/253)) ([966fa37](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/966fa37d2d3177d41ae57c5478a9b12cf1c7d272))
+
 ## [0.40.3](https://github.com/zeo-workspace/claude-agent-acp-plus/compare/v0.40.2...v0.40.3) (2026-11-29)
 
 
