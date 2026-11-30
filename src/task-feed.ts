@@ -43,7 +43,12 @@ import type {
   SDKTaskUpdatedMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import { readTail } from "./task-output.js";
-import { type TaskPurpose, taskPurpose } from "./task-purpose.js";
+import {
+  PurposeTracker,
+  type ScriptLookup,
+  type TaskPurpose,
+  taskPurpose,
+} from "./task-purpose.js";
 
 /** The `session_info_update._meta` key the snapshot is published under. */
 export const TASKS_META_KEY = "_claude/tasks";
@@ -80,9 +85,11 @@ export type TaskEntry = {
   /** The subagent's child session under the subagents RFD (version 3, story
    *  065). Never set by the feed: added at send time, so v2 bytes cannot change. */
   childSessionId?: string;
-  /** What a shell task is for — ci, test, build or watch — read from its command
-   *  (task-purpose.ts), which itself never reaches the wire. Present only when a
-   *  rule matched, so an untagged task's bytes are what they were (Zeo next §6.2). */
+  /** What a shell task is for — ci, deploy, watch, test, lint, format, build or
+   *  install — read from its command and, while it runs, its output (task-purpose.ts);
+   *  the command itself never reaches the wire. Present only when a rule matched, so an
+   *  untagged task's bytes are what they were (Zeo next §6.2). An ended task keeps the
+   *  last value. */
   purpose?: TaskPurpose;
 };
 
@@ -184,11 +191,16 @@ export class TaskFeed {
   private readonly outputs = new Map<string, string>();
   /** Ended shell outputs that left the table, oldest first; see `ENDED_OUTPUTS_MAX`. */
   private readonly endedOutputs = new Map<string, string>();
+  /** Running shell task id → its tag as the output changes it (batch 4, ask 20). */
+  private readonly purposes = new Map<string, PurposeTracker>();
 
+  /** `scripts` resolves `npm run <name>` through the session's `package.json`;
+   *  omitted, a script is tagged by its name alone. */
   constructor(
     private readonly clock: () => number,
     private readonly log: TaskFeedLog = {},
     private readonly sessionId = "",
+    private readonly scripts?: ScriptLookup,
   ) {}
 
   /**
@@ -234,8 +246,9 @@ export class TaskFeed {
       // The SDK's `prompt` is the command line; without it, the SDK's description is
       // the command for a shell unless the tool's own description replaced it.
       const command = msg.prompt ?? (fromTool ? undefined : msg.description);
-      const purpose = command === undefined ? null : taskPurpose(command);
+      const purpose = command === undefined ? null : taskPurpose(command, this.scripts);
       if (purpose !== null) entry.purpose = purpose;
+      this.purposes.set(msg.task_id, new PurposeTracker(purpose));
     }
     if (shell && msg.is_backgrounded !== true) {
       this.held.set(msg.task_id, entry);
@@ -290,6 +303,7 @@ export class TaskFeed {
         if (normaliseStatus(msg.patch.status)) {
           this.held.delete(msg.task_id);
           this.outputs.delete(msg.task_id);
+          this.purposes.delete(msg.task_id);
         } else {
           this.patch(heldEntry, msg.patch);
         }
@@ -311,6 +325,7 @@ export class TaskFeed {
     // A held shell task that ends was never shown: its ending is not news.
     if (this.held.delete(msg.task_id)) {
       this.outputs.delete(msg.task_id);
+      this.purposes.delete(msg.task_id);
       return "none";
     }
     const task = this.running(msg.task_id, "task_notification");
@@ -380,6 +395,7 @@ export class TaskFeed {
       if (task.background) continue;
       this.held.delete(id);
       this.outputs.delete(id);
+      this.purposes.delete(id);
     }
     let change: TaskChange = "none";
     for (const task of this.tasks.values()) {
@@ -393,7 +409,10 @@ export class TaskFeed {
   /** The CLI process restarted: whatever was running did not survive it. A
    *  held shell task was never shown, so it is dropped rather than ended. */
   onProcessRestart(): TaskChange {
-    for (const id of this.held.keys()) this.outputs.delete(id);
+    for (const id of this.held.keys()) {
+      this.outputs.delete(id);
+      this.purposes.delete(id);
+    }
     this.held.clear();
     let change: TaskChange = "none";
     for (const task of this.tasks.values()) {
@@ -433,7 +452,10 @@ export class TaskFeed {
     // tick that started before the ending and failed after it must not undo it.
     if (task.status !== "running" && !readable) return "none";
     const tail = task.status === "running" && readable ? lines : null;
-    if (task.hasOutput === readable && sameLines(task.tail, tail)) return "none";
+    const purposeChanged = tail !== null && this.reclassify(task, tail);
+    if (!purposeChanged && task.hasOutput === readable && sameLines(task.tail, tail)) {
+      return "none";
+    }
     task.hasOutput = readable;
     task.tail = tail === null ? null : [...tail];
     return "progress";
@@ -539,8 +561,19 @@ export class TaskFeed {
     if (patch.is_backgrounded !== undefined) task.background = patch.is_backgrounded;
   }
 
+  /** Feeds a running shell's tail to its tag tracker; true when the tag changed. */
+  private reclassify(task: TaskEntry, tail: string[]): boolean {
+    const tracker = this.purposes.get(task.id);
+    if (!tracker) return false;
+    const next = tracker.observe(tail, this.clock());
+    if (next === null || next === task.purpose) return false;
+    task.purpose = next;
+    return true;
+  }
+
   private end(task: TaskEntry, status: Exclude<TaskStatus, "running">, at = this.clock()): void {
     task.status = status;
+    this.purposes.delete(task.id);
     task.endedAt = at;
     // An ended task has no tail, and its output is claimed again only once the
     // file was checked (R1.7).

@@ -330,6 +330,7 @@ import {
   TaskFeedPublisher,
 } from "./task-feed.js";
 import { OutputUnavailable, outputPathFromBashResult, readOutput } from "./task-output.js";
+import { createPackageScriptReader } from "./task-purpose.js";
 import {
   EscalationRegistry,
   GrantStore,
@@ -2361,6 +2362,8 @@ export class ClaudeAcpAgent {
   /** Open permission requests of each child, aborted when that child is cancelled. */
   private readonly childAsks = new Map<string, Set<AbortController>>();
   logger: Logger;
+  /** `package.json` scripts by directory, shared by every session's task feed. */
+  private readonly packageScripts = createPackageScriptReader();
   private readonly sessionModes: SessionModeManager<Session>;
   gatewayAuthRequest?: GatewayAuthRequest;
   /** Set while ACP overrides the agent's native provider configuration. */
@@ -7791,7 +7794,10 @@ export class ClaudeAcpAgent {
    *  straight to the client rather than through a consumer's `sendUpdate`:
    *  the publisher outlives consumers (a query recreate replaces them), and a
    *  `session_info_update` is never subject to that chokepoint's filters. */
-  private createTaskFeed(sessionId: string): {
+  private createTaskFeed(
+    sessionId: string,
+    cwd: string | null,
+  ): {
     taskFeed: TaskFeed;
     taskFeedPublisher: TaskFeedPublisher;
     tailPoller: TailPoller;
@@ -7802,6 +7808,8 @@ export class ClaudeAcpAgent {
       // line carries it as a field rather than being raised to error.
       { warn: (message) => this.logger.log(`${message} level=warn`) },
       sessionId,
+      // Batch 4 (ask 20): `npm run check` is tagged by what `check` runs.
+      { cwd, read: this.packageScripts },
     );
     const taskFeedPublisher = new TaskFeedPublisher(
       taskFeed,
@@ -10702,7 +10710,7 @@ export class ClaudeAcpAgent {
       escalations,
       classifierGrants,
       liveBackgroundTasks: new Map(),
-      ...this.createTaskFeed(sessionId),
+      ...this.createTaskFeed(sessionId, params.cwd ?? null),
       emittedAssistantText: false,
       owedTrailingIdles: 0,
       messageIdToUuid: new Map(),
