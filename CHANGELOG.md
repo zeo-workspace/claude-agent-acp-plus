@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.41.1](https://github.com/zeo-workspace/claude-agent-acp-plus/compare/v0.41.0...v0.41.1) (2026-12-01)
+
+
+### Performance Improvements
+
+* **sessions:** cache transcript paths and pre-compaction history ([#257](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/257)) ([a85318c](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/a85318c9485a2d636555a107fbca643152eb2eae))
+
+
+### Miscellaneous Chores
+
+* **deps:** bump the actions group with 4 updates ([#255](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/255)) ([7a78ffb](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/7a78ffb0189a763bad1fa53c6ac8439db4e8c732))
+
+
+### Continuous Integration
+
+* checkouts drop their credentials; the release App token asks only for what it uses ([#256](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/256)) ([829881a](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/829881a9762b30811280d5c8c25890978d786b0b))
+
 ## [0.41.0](https://github.com/zeo-workspace/claude-agent-acp-plus/compare/v0.40.3...v0.41.0) (2026-11-30)
 
 
