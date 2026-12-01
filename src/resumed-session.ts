@@ -1,7 +1,7 @@
 import { getSessionMessages, type SessionMessage } from "@anthropic-ai/claude-agent-sdk";
-import { access, open, readdir } from "node:fs/promises";
-import path from "node:path";
+import { open } from "node:fs/promises";
 import { SessionTiming } from "./session-timing.js";
+import { findTranscript } from "./transcript-path.js";
 
 /** The size of one backward read of a transcript. */
 const TAIL_CHUNK_BYTES = 64 * 1024;
@@ -86,7 +86,7 @@ export async function readResumedPermissionMode(
 ): Promise<string | undefined> {
   const timing = new SessionTiming(logger, "permission-mode", sessionId);
   try {
-    const filePath = await findTranscript(sessionId, configDir);
+    const filePath = await findTranscript(configDir, sessionId, logger);
     if (!filePath) {
       timing.phase("read-transcript-tail", " outcome=no-transcript");
       return undefined;
@@ -99,27 +99,6 @@ export async function readResumedPermissionMode(
     logger?.error(`Failed to read the permission mode of resumed session ${sessionId}:`, error);
     return undefined;
   }
-}
-
-/** The local transcript of a session in any project directory of `configDir`. */
-async function findTranscript(sessionId: string, configDir: string): Promise<string | undefined> {
-  const projects = path.join(configDir, "projects");
-  let directories: string[];
-  try {
-    directories = await readdir(projects);
-  } catch {
-    return undefined;
-  }
-  for (const directory of directories) {
-    const candidate = path.join(projects, directory, `${sessionId}.jsonl`);
-    try {
-      await access(candidate);
-      return candidate;
-    } catch {
-      // Not in this project directory.
-    }
-  }
-  return undefined;
 }
 
 async function lastPermissionMode(filePath: string): Promise<string | undefined> {

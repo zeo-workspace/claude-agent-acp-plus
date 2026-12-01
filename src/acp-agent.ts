@@ -109,7 +109,7 @@ import {
   readResumedSession,
   type ResumedSessionSnapshot,
 } from "./resumed-session.js";
-import { SessionTiming } from "./session-timing.js";
+import { debugSessionTiming, SessionTiming } from "./session-timing.js";
 import { ContentBlockParam } from "@anthropic-ai/sdk/resources";
 import { BetaContentBlock, BetaRawContentBlockDelta } from "@anthropic-ai/sdk/resources/beta.mjs";
 import { execFile } from "node:child_process";
@@ -2689,9 +2689,12 @@ export class ClaudeAcpAgent {
   async loadSession(params: LoadSessionRequest): Promise<LoadSessionResponse> {
     this.refuseChildSession(params.sessionId, "lifecycle");
     if (this.providerUpdate) await this.providerUpdate;
+    const timing = debugSessionTiming(this.logger, "load", params.sessionId);
     const result = await this.getOrCreateSession(params);
+    timing.phase("get-or-create");
 
     await this.replaySessionHistory(params.sessionId);
+    timing.phase("replay-history");
 
     // Send available commands after replay so it doesn't interleave with history
     setTimeout(() => {
@@ -2702,7 +2705,10 @@ export class ClaudeAcpAgent {
   }
 
   async listSessions(params: ListSessionsRequest): Promise<ListSessionsResponse> {
+    // Not one session: `*` keeps the timing line's shape for the whole listing.
+    const timing = debugSessionTiming(this.logger, "list", "*");
     const sdk_sessions = await listSessions({ dir: params.cwd ?? undefined });
+    timing.phase("sdk-list", ` scoped=${params.cwd != null} sessions=${sdk_sessions.length}`);
     const sessions = [];
 
     for (const session of sdk_sessions) {
@@ -8194,11 +8200,16 @@ export class ClaudeAcpAgent {
     const replayedChildren = new Set<string>();
     // getSessionMessages stops at the last compaction boundary; put the history
     // before it back, so a reopened compacted thread scrolls to its first prompt.
+    const timing = debugSessionTiming(this.logger, "replay", sessionId);
+    const sdkMessages = await getSessionMessages(sessionId);
+    timing.phase("sdk-get-session-messages", ` messages=${sdkMessages.length}`);
     const messages = await withPrecompactHistory(
       sessionId,
-      await getSessionMessages(sessionId),
+      sdkMessages,
       CLAUDE_CONFIG_DIR,
+      this.logger,
     );
+    timing.phase("precompact-history", ` messages=${messages.length}`);
     const session = this.sessions[sessionId];
     const forwardSubagentText =
       session?.forwardSubagentText ?? supportsSubagentTranscript(this.clientCapabilities);
@@ -9478,7 +9489,7 @@ export class ClaudeAcpAgent {
       // account overlay moves it), and anything short of "not there" keeps
       // resuming, which is what the code did before.
       const configDir = session.queryOptions.env?.CLAUDE_CONFIG_DIR ?? CLAUDE_CONFIG_DIR;
-      if ((await findTranscript(configDir, sessionId)) === undefined) {
+      if ((await findTranscript(configDir, sessionId, this.logger)) === undefined) {
         delete options.resume;
         options.sessionId = sessionId;
       }
