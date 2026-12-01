@@ -1,5 +1,6 @@
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import type { SessionMessage } from "@anthropic-ai/claude-agent-sdk";
+import { debugSessionTiming } from "./session-timing.js";
 import { findTranscript } from "./transcript-path.js";
 
 /**
@@ -27,22 +28,76 @@ export async function withPrecompactHistory(
   sessionId: string,
   messages: SessionMessage[],
   configDir: string,
+  logger?: PrecompactLogger,
 ): Promise<SessionMessage[]> {
   if (!startsWithCompactSummary(messages)) return messages;
-  const file = await findTranscript(configDir, sessionId);
+  const file = await findTranscript(configDir, sessionId, logger);
   if (!file) return messages;
-  let text: string;
-  try {
-    text = await readFile(file, "utf8");
-  } catch {
-    return messages;
-  }
-  const earlier = precompactMessages(parseTranscript(text), sessionId);
-  if (earlier.length === 0) return messages;
+  const timing = debugSessionTiming(logger, "precompact-history", sessionId);
+  const earlier = await readPrecompactHistory(file, sessionId);
+  timing.phase("read", ` outcome=${earlier.outcome} messages=${earlier.messages?.length ?? 0}`);
+  if (!earlier.messages || earlier.messages.length === 0) return messages;
   const seen = new Set(messages.map((message) => message.uuid));
   // Messages a compaction preserved keep their uuid on both sides of the
   // boundary; the copy after it is the one the SDK already returns.
-  return [...earlier.filter((message) => !seen.has(message.uuid)), ...messages];
+  return [...earlier.messages.filter((message) => !seen.has(message.uuid)), ...messages];
+}
+
+type PrecompactLogger = {
+  log: (...args: unknown[]) => void;
+};
+
+/** How many transcripts' pre-compaction history is kept. A history can hold the
+ *  whole thread before its last compaction, so the bound is small: it serves
+ *  reopening the same few threads, not every thread ever loaded. */
+const PRECOMPACT_CACHE_LIMIT = 16;
+
+type PrecompactCacheEntry = {
+  size: number;
+  mtimeMs: number;
+  messages: SessionMessage[];
+};
+
+/** Transcript path -> its parsed pre-compaction history, valid while the file's
+ *  size and mtime are unchanged. A transcript is append-only, so any write moves
+ *  at least one of them; the stat is taken BEFORE the read, so bytes appended
+ *  during the read leave the entry looking stale, never fresh. */
+const precompactCache = new Map<string, PrecompactCacheEntry>();
+
+/** Forget every cached pre-compaction history (tests). */
+export function clearPrecompactCache(): void {
+  precompactCache.clear();
+}
+
+async function readPrecompactHistory(
+  file: string,
+  sessionId: string,
+): Promise<{ outcome: "hit" | "parsed" | "unreadable"; messages?: SessionMessage[] }> {
+  let size: number;
+  let mtimeMs: number;
+  let text: string;
+  try {
+    ({ size, mtimeMs } = await stat(file));
+    const cached = precompactCache.get(file);
+    if (cached && cached.size === size && cached.mtimeMs === mtimeMs) {
+      // Re-insert so the bound evicts the least recently used entry.
+      precompactCache.delete(file);
+      precompactCache.set(file, cached);
+      return { outcome: "hit", messages: cached.messages };
+    }
+    text = await readFile(file, "utf8");
+  } catch {
+    precompactCache.delete(file);
+    return { outcome: "unreadable" };
+  }
+  const messages = precompactMessages(parseTranscript(text), sessionId);
+  precompactCache.delete(file);
+  if (precompactCache.size >= PRECOMPACT_CACHE_LIMIT) {
+    const oldest = precompactCache.keys().next().value;
+    if (oldest !== undefined) precompactCache.delete(oldest);
+  }
+  precompactCache.set(file, { size, mtimeMs, messages });
+  return { outcome: "parsed", messages };
 }
 
 type TranscriptRecord = {
