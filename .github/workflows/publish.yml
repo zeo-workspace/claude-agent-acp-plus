@@ -37,6 +37,11 @@ jobs:
         with:
           client-id: ${{ secrets.RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          # Only what release-please uses (the release commit and tag, the release PR, its
+          # labels), so a permission added to the App later never reaches this token.
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
       - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7
         id: release
         with:
@@ -77,6 +82,7 @@ jobs:
           gh release view "${TAG_NAME}" --repo "${GITHUB_REPOSITORY}" --json tagName > /dev/null
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          persist-credentials: false
           ref: ${{ env.TAG_NAME }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
@@ -128,6 +134,7 @@ jobs:
           gh release view "${TAG_NAME}" --repo "${GITHUB_REPOSITORY}" --json tagName > /dev/null
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          persist-credentials: false
           # Publish the tagged commit, not the dispatching branch's head.
           ref: ${{ env.TAG_NAME }}
       # Setup .npmrc file to publish to npm
