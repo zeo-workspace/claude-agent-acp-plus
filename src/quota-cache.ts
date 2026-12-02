@@ -68,11 +68,18 @@ function sharingDisabled(): boolean {
  * the other's windows.
  */
 function scopeKey(): string {
+  // The account's own id names the file as it is, never through a hash: it is an
+  // identifier, not a secret, and CodeQL reads anything taken from the login
+  // file as a password (js/insufficient-password-hash, the rule behind alert
+  // 27). Only a value shaped like a UUID is used, so nothing read from a file
+  // can steer the path.
   const account = loggedInAccount();
-  const scope =
-    account !== undefined
-      ? `account\0${account}`
-      : [process.env.ANTHROPIC_CONFIG_DIR ?? "", process.env.CLAUDE_CONFIG_DIR ?? ""].join("\0");
+  if (account !== undefined) {
+    return `acct-${account.toLowerCase()}`;
+  }
+  const scope = [process.env.ANTHROPIC_CONFIG_DIR ?? "", process.env.CLAUDE_CONFIG_DIR ?? ""].join(
+    "\0",
+  );
   return createHash("sha256").update(scope).digest("hex").slice(0, 16);
 }
 
@@ -106,13 +113,15 @@ function loggedInAccount(): string | undefined {
   );
 }
 
+const ACCOUNT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function accountUuidIn(
   file: string,
   pick: (json: { [key: string]: any } | null) => unknown,
 ): string | undefined {
   try {
     const value = pick(JSON.parse(readFileSync(file, "utf8")));
-    return typeof value === "string" && value.length > 0 ? value : undefined;
+    return typeof value === "string" && ACCOUNT_UUID.test(value) ? value : undefined;
   } catch {
     return undefined;
   }

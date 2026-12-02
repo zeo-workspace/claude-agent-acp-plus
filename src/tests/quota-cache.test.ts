@@ -180,9 +180,9 @@ describe("the file is scoped to the configuration that produced the sample", () 
   });
 
   it("shares one file between config directories logged in to the same account", async () => {
-    const a = await login(path.join(dir, "project-a"), { credentials: "acct-1" });
-    const b = await login(path.join(dir, "project-b"), { credentials: "acct-1" });
-    const c = await login(path.join(dir, "project-c"), { credentials: "acct-2" });
+    const a = await login(path.join(dir, "project-a"), { credentials: A1 });
+    const b = await login(path.join(dir, "project-b"), { credentials: A1 });
+    const c = await login(path.join(dir, "project-c"), { credentials: A2 });
     process.env.CLAUDE_CONFIG_DIR = a;
     const first = quotaCachePath();
     process.env.CLAUDE_CONFIG_DIR = b;
@@ -192,19 +192,29 @@ describe("the file is scoped to the configuration that produced the sample", () 
   });
 
   it("hands a sample written under one project to another on the same account", async () => {
-    process.env.CLAUDE_CONFIG_DIR = await login(path.join(dir, "p1"), { credentials: "acct-1" });
+    process.env.CLAUDE_CONFIG_DIR = await login(path.join(dir, "p1"), { credentials: A1 });
     await writeLimits(LIMITS, 1_000);
-    process.env.CLAUDE_CONFIG_DIR = await login(path.join(dir, "p2"), { credentials: "acct-1" });
+    process.env.CLAUDE_CONFIG_DIR = await login(path.join(dir, "p2"), { credentials: A1 });
     expect(await readFreshLimits(60_000, 30_000)).toEqual(LIMITS);
   });
 
   it("reads the account from .claude.json when the login does not carry it", async () => {
-    const a = await login(path.join(dir, "native-a"), { profile: "acct-1" });
-    const b = await login(path.join(dir, "kyomei-b"), { credentials: "acct-1" });
+    const a = await login(path.join(dir, "native-a"), { profile: A1 });
+    const b = await login(path.join(dir, "kyomei-b"), { credentials: A1 });
     process.env.CLAUDE_CONFIG_DIR = a;
     const first = quotaCachePath();
     process.env.CLAUDE_CONFIG_DIR = b;
     expect(quotaCachePath()).toBe(first);
+  });
+
+  it("never lets a value that is not a UUID name the file", async () => {
+    const a = await login(path.join(dir, "odd-a"), { credentials: "../../etc/x" });
+    const b = await login(path.join(dir, "odd-b"), { credentials: "../../etc/x" });
+    process.env.CLAUDE_CONFIG_DIR = a;
+    const first = quotaCachePath();
+    expect(path.dirname(first)).toBe(dir);
+    process.env.CLAUDE_CONFIG_DIR = b;
+    expect(quotaCachePath()).not.toBe(first);
   });
 
   it("falls back to the directory when no account can be read", async () => {
@@ -237,6 +247,9 @@ describe("an empty sample is an unmeasured account", () => {
     expect(isEmptySample({ rate_limits_available: false, rate_limits: null } as never)).toBe(false);
   });
 });
+
+const A1 = "11111111-2222-4333-8444-555555555555";
+const A2 = "66666666-7777-4888-8999-aaaaaaaaaaaa";
 
 /** A config directory whose login names `credentials` (kyomei's badge) and/or
  *  whose CLI profile names `profile` (a native login). */
