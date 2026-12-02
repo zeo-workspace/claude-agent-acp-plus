@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.41.2](https://github.com/zeo-workspace/claude-agent-acp-plus/compare/v0.41.1...v0.41.2) (2026-12-02)
+
+
+### Bug Fixes
+
+* **usage:** share the quota sample per account, and keep the context ring when no window comes back ([#259](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/259)) ([89fda64](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/89fda646f961c69e6be0918d1081027c115b3784))
+
 ## [0.41.1](https://github.com/zeo-workspace/claude-agent-acp-plus/compare/v0.41.0...v0.41.1) (2026-12-01)
 
 
