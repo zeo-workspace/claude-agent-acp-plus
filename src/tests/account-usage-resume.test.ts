@@ -104,6 +104,17 @@ function quotaUpdates(notifications: SessionNotification[]): { used: number; siz
     .map((update) => ({ used: update.used as number, size: update.size as number }));
 }
 
+/** `usage_update`s carrying no `_meta`: the occupancy-only frame sent when no
+ *  quota window could carry the resumed occupancy. */
+function contextOnlyUpdates(
+  notifications: SessionNotification[],
+): { used: number; size: number }[] {
+  return notifications
+    .map((notification) => notification.update as Record<string, any>)
+    .filter((update) => update?.sessionUpdate === "usage_update" && update?._meta === undefined)
+    .map((update) => ({ used: update.used as number, size: update.size as number }));
+}
+
 /** An assistant frame whose usage totals {@link TURN_USED} tokens. */
 const TURN_USED = 32_000;
 function assistantMessage() {
@@ -235,6 +246,53 @@ describe("a resumed session's context ring starts where the session left off (B3
     // the window and the occupancy. A second call here would be the ~15s stall
     // of issues #886/#880 creeping back onto the load path.
     expect(getContextUsage).toHaveBeenCalledTimes(1);
+  });
+
+  it("still reports the occupancy when the quota report carries no window", async () => {
+    // Measured 2026-12-02: a 429 from the usage endpoint reaches this adapter as
+    // limits declared available with every window null. The ring must not stay
+    // blank because the account could not be measured.
+    installQuery({
+      getContextUsage: vi.fn(async () => contextUsage(RESUMED_USED)),
+      [USAGE_METHOD]: async () => ({
+        ...NO_PLAN_RATE_LIMITS,
+        subscription_type: "max",
+        rate_limits_available: true,
+        rate_limits: { five_hour: null, seven_day: null },
+      }),
+    });
+    const agent = await makeAgent();
+
+    await agent.loadSession({ sessionId: SESSION_ID, cwd: projectDir, mcpServers: [] });
+
+    await vi.waitFor(() => expect(contextOnlyUpdates(notifications).length).toBeGreaterThan(0));
+    expect(contextOnlyUpdates(notifications)).toEqual([
+      { used: RESUMED_USED, size: RESUMED_WINDOW },
+    ]);
+    expect(quotaUpdates(notifications)).toEqual([]);
+  });
+
+  it("sends no occupancy-only frame when a window already carried it", async () => {
+    installQuery({ getContextUsage: vi.fn(async () => contextUsage(RESUMED_USED)) });
+    const agent = await makeAgent();
+
+    await agent.loadSession({ sessionId: SESSION_ID, cwd: projectDir, mcpServers: [] });
+
+    await vi.waitFor(() => expect(quotaUpdates(notifications).length).toBeGreaterThan(0));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(contextOnlyUpdates(notifications)).toEqual([]);
+  });
+
+  it("sends no occupancy for a fresh session when no window carried one", async () => {
+    installQuery({
+      [USAGE_METHOD]: async () => ({ ...NO_PLAN_RATE_LIMITS, rate_limits_available: false }),
+    });
+    const agent = await makeAgent();
+
+    await agent.newSession({ cwd: projectDir, mcpServers: [] });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(contextOnlyUpdates(notifications)).toEqual([]);
   });
 
   it("still reports 0 for a fresh session, whatever the report would have said", async () => {

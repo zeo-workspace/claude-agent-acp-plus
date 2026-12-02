@@ -28,7 +28,7 @@
 import { createHash, randomUUID } from "node:crypto";
 
 import type { QuotaLimitsReport } from "./account-usage.js";
-import { promises as fs } from "node:fs";
+import { promises as fs, readFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
@@ -68,10 +68,86 @@ function sharingDisabled(): boolean {
  * the other's windows.
  */
 function scopeKey(): string {
+  // The account's own id names the file as it is, never through a hash: it is an
+  // identifier, not a secret, and CodeQL reads anything taken from the login
+  // file as a password (js/insufficient-password-hash, the rule behind alert
+  // 27). Only a value shaped like a UUID is used, so nothing read from a file
+  // can steer the path.
+  const account = loggedInAccount();
+  if (account !== undefined) {
+    return `acct-${account.toLowerCase()}`;
+  }
   const scope = [process.env.ANTHROPIC_CONFIG_DIR ?? "", process.env.CLAUDE_CONFIG_DIR ?? ""].join(
     "\0",
   );
   return createHash("sha256").update(scope).digest("hex").slice(0, 16);
+}
+
+/**
+ * The account this process's login belongs to, when the configuration says so.
+ *
+ * The configuration directory used to stand in for the account, and stopped
+ * being one: Zeo 0.41 gives every project its own `CLAUDE_CONFIG_DIR`, and kyomei
+ * hands the SAME account to many of them. Keyed by directory, each project kept
+ * its own sample and every session polled the account on its own -- measured
+ * 2026-12-02: twelve cache files on one desktop, and the account all projects
+ * had just been switched to answered `/api/oauth/usage` with 429. Keyed by
+ * account, those processes share one sample per interval again, which is the
+ * rate this cache was built around.
+ *
+ * Read on each call: a badge is rewritten in place when an account changes, and
+ * the file is under a kilobyte. kyomei's badge carries `accountUuid` in
+ * `.credentials.json`; a native login does not, so `.claude.json`'s
+ * `oauthAccount` (written by the CLI once it fetched the profile) is the
+ * second source. Neither readable means the directory scope, as before.
+ */
+function loggedInAccount(): string | undefined {
+  const dir = process.env.CLAUDE_CONFIG_DIR;
+  const credentials = dir
+    ? path.join(dir, ".credentials.json")
+    : path.join(os.homedir(), ".claude", ".credentials.json");
+  const profile = dir ? path.join(dir, ".claude.json") : path.join(os.homedir(), ".claude.json");
+  return (
+    accountUuidIn(credentials, (json) => json?.claudeAiOauth?.accountUuid) ??
+    accountUuidIn(profile, (json) => json?.oauthAccount?.accountUuid)
+  );
+}
+
+const ACCOUNT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function accountUuidIn(
+  file: string,
+  pick: (json: { [key: string]: any } | null) => unknown,
+): string | undefined {
+  try {
+    const value = pick(JSON.parse(readFileSync(file, "utf8")));
+    return typeof value === "string" && ACCOUNT_UUID.test(value) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Whether a report carries no window at all while claiming the limits apply.
+ *
+ * It is what the CLI hands back when its own `/api/oauth/usage` request failed
+ * (a 429 included, measured 2026-12-02): `rate_limits_available: true` and every
+ * field null. That is an unmeasured account, not an unused one, so it is never
+ * shared -- written to the cache it would blank every other process's bars for
+ * a whole interval.
+ */
+export function isEmptySample(report: QuotaLimitsReport): boolean {
+  if (report.rate_limits_available !== true) {
+    return false;
+  }
+  const limits = report.rate_limits as Record<string, unknown> | null | undefined;
+  if (limits === null || limits === undefined) {
+    return true;
+  }
+  return Object.values(limits).every(
+    (value) =>
+      value === null || value === undefined || (Array.isArray(value) && value.length === 0),
+  );
 }
 
 /**

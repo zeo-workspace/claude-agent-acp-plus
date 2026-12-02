@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import {
+  isEmptySample,
   quotaCachePath,
   readFreshLimits,
   sharedSampleMaxAgeMs,
@@ -35,8 +36,12 @@ beforeEach(async () => {
     ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
     ANTHROPIC_CONFIG_DIR: process.env.ANTHROPIC_CONFIG_DIR,
     CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR,
+    HOME: process.env.HOME,
   };
   process.env.XDG_RUNTIME_DIR = dir;
+  // The account is read from the login under the config dir, or under HOME when
+  // none is set: never the real one.
+  process.env.HOME = dir;
   delete process.env.ANTHROPIC_API_KEY;
   delete process.env.ANTHROPIC_CONFIG_DIR;
   delete process.env.CLAUDE_CONFIG_DIR;
@@ -174,10 +179,99 @@ describe("the file is scoped to the configuration that produced the sample", () 
     expect(quotaCachePath()).not.toBe(first);
   });
 
+  it("shares one file between config directories logged in to the same account", async () => {
+    const a = await login(path.join(dir, "project-a"), { credentials: A1 });
+    const b = await login(path.join(dir, "project-b"), { credentials: A1 });
+    const c = await login(path.join(dir, "project-c"), { credentials: A2 });
+    process.env.CLAUDE_CONFIG_DIR = a;
+    const first = quotaCachePath();
+    process.env.CLAUDE_CONFIG_DIR = b;
+    expect(quotaCachePath()).toBe(first);
+    process.env.CLAUDE_CONFIG_DIR = c;
+    expect(quotaCachePath()).not.toBe(first);
+  });
+
+  it("hands a sample written under one project to another on the same account", async () => {
+    process.env.CLAUDE_CONFIG_DIR = await login(path.join(dir, "p1"), { credentials: A1 });
+    await writeLimits(LIMITS, 1_000);
+    process.env.CLAUDE_CONFIG_DIR = await login(path.join(dir, "p2"), { credentials: A1 });
+    expect(await readFreshLimits(60_000, 30_000)).toEqual(LIMITS);
+  });
+
+  it("reads the account from .claude.json when the login does not carry it", async () => {
+    const a = await login(path.join(dir, "native-a"), { profile: A1 });
+    const b = await login(path.join(dir, "kyomei-b"), { credentials: A1 });
+    process.env.CLAUDE_CONFIG_DIR = a;
+    const first = quotaCachePath();
+    process.env.CLAUDE_CONFIG_DIR = b;
+    expect(quotaCachePath()).toBe(first);
+  });
+
+  it("never lets a value that is not a UUID name the file", async () => {
+    const a = await login(path.join(dir, "odd-a"), { credentials: "../../etc/x" });
+    const b = await login(path.join(dir, "odd-b"), { credentials: "../../etc/x" });
+    process.env.CLAUDE_CONFIG_DIR = a;
+    const first = quotaCachePath();
+    expect(path.dirname(first)).toBe(dir);
+    process.env.CLAUDE_CONFIG_DIR = b;
+    expect(quotaCachePath()).not.toBe(first);
+  });
+
+  it("falls back to the directory when no account can be read", async () => {
+    const a = await login(path.join(dir, "bare-a"), {});
+    const b = await login(path.join(dir, "bare-b"), {});
+    process.env.CLAUDE_CONFIG_DIR = a;
+    const first = quotaCachePath();
+    process.env.CLAUDE_CONFIG_DIR = b;
+    expect(quotaCachePath()).not.toBe(first);
+  });
+
   it("lives under XDG_RUNTIME_DIR when there is one", async () => {
     expect(path.dirname(quotaCachePath())).toBe(dir);
   });
 });
+
+describe("an empty sample is an unmeasured account", () => {
+  it("is what a failed usage request looks like: available, every window null", () => {
+    expect(
+      isEmptySample({
+        rate_limits_available: true,
+        rate_limits: { five_hour: null, seven_day: null, limits: [], extra_usage: null },
+      } as never),
+    ).toBe(true);
+    expect(isEmptySample({ rate_limits_available: true, rate_limits: {} } as never)).toBe(true);
+  });
+
+  it("is not a report carrying any window, nor one declaring no plan", () => {
+    expect(isEmptySample(LIMITS)).toBe(false);
+    expect(isEmptySample({ rate_limits_available: false, rate_limits: null } as never)).toBe(false);
+  });
+});
+
+const A1 = "11111111-2222-4333-8444-555555555555";
+const A2 = "66666666-7777-4888-8999-aaaaaaaaaaaa";
+
+/** A config directory whose login names `credentials` (kyomei's badge) and/or
+ *  whose CLI profile names `profile` (a native login). */
+async function login(
+  configDir: string,
+  { credentials, profile }: { credentials?: string; profile?: string },
+): Promise<string> {
+  await fs.mkdir(configDir, { recursive: true });
+  if (credentials !== undefined) {
+    await fs.writeFile(
+      path.join(configDir, ".credentials.json"),
+      JSON.stringify({ claudeAiOauth: { accessToken: "x", accountUuid: credentials } }),
+    );
+  }
+  if (profile !== undefined) {
+    await fs.writeFile(
+      path.join(configDir, ".claude.json"),
+      JSON.stringify({ oauthAccount: { accountUuid: profile } }),
+    );
+  }
+  return configDir;
+}
 
 describe("the freshness window is narrower than the interval", () => {
   it("leaves a margin instead of sitting on the boundary", () => {

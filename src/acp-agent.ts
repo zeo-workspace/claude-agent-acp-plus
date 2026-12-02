@@ -296,7 +296,12 @@ import { parseToolResultMeta } from "./tool-result-meta.js";
 import { progressToolCallId } from "./tool-progress-target.js";
 import { RETRACTED_TOOL_CALL_TEXT, RetractedToolCalls } from "./retracted-tool-calls.js";
 import { AccountUsageTracker } from "./account-usage.js";
-import { readFreshLimits, sharedSampleMaxAgeMs, writeLimits } from "./quota-cache.js";
+import {
+  isEmptySample,
+  readFreshLimits,
+  sharedSampleMaxAgeMs,
+  writeLimits,
+} from "./quota-cache.js";
 import {
   ACCOUNT_CONFIG_ID,
   accountForValue,
@@ -3170,6 +3175,41 @@ export class ClaudeAcpAgent {
    *  Resolves `true` when at least one window was published, `false` when none
    *  was: no report, a report with no plan windows (an API-key session), or a
    *  session replaced while the request was in flight. Never rejects. */
+  /** A resumed session's context occupancy on its own, for when no quota window
+   *  carried it.
+   *
+   *  `usage_update` is the only frame the client reads occupancy from, and at
+   *  establishment `publishAccountUsage` was its only sender -- one frame per
+   *  plan window. A report with no window left a reopened thread's context ring
+   *  empty although the resumed transcript had been measured. Measured
+   *  2026-12-02: a kyomei account whose `/api/oauth/usage` answered 429 came
+   *  back from the CLI as `rate_limits_available: true` with every window null,
+   *  and the ring of every thread reopened on that account stayed blank.
+   *
+   *  Only a measured occupancy is sent (a fresh session has none, and "0" would
+   *  claim an empty window). No `_meta`: this frame says nothing about the
+   *  account, so the client keeps whatever bars it already has. Never rejects. */
+  private async publishContextOccupancy(sessionId: string, session: Session): Promise<void> {
+    if (this.sessions[sessionId] !== session || session.contextUsedTokens === undefined) {
+      return;
+    }
+    try {
+      await this.client.sessionUpdate({
+        sessionId,
+        update: {
+          sessionUpdate: "usage_update",
+          used: session.contextUsedTokens,
+          size: session.contextWindowSize,
+        },
+      });
+      this.logger.log(
+        `[usage/context-only] sessionId=${sessionId} used=${session.contextUsedTokens} size=${session.contextWindowSize}`,
+      );
+    } catch (error) {
+      this.logger.error(`Session ${sessionId}: context occupancy not sent: ${error}`);
+    }
+  }
+
   private async publishAccountUsage(
     sessionId: string,
     session: Session,
@@ -3194,7 +3234,12 @@ export class ClaudeAcpAgent {
         (await session.query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({
           skipBehaviors: true,
         }));
-      if (!cached) {
+      if (!cached && isEmptySample(report)) {
+        // The CLI's answer when its own usage request failed (a 429 included):
+        // limits declared available, no window in them. Nothing is shared and
+        // nothing published, so the bars already shown stand.
+        this.logger.log(`[usage/report] sessionId=${sessionId} outcome=empty-sample`);
+      } else if (!cached) {
         // Fired, not awaited: the other processes benefit from this sample, but
         // this session's own client must not wait on a filesystem write to see
         // its bars. `writeLimits` never rejects.
@@ -10740,7 +10785,10 @@ export class ClaudeAcpAgent {
     // first prompt is answered, which issuing it here satisfies; the windows
     // land whenever the response does. `publishAccountUsage` never rejects, so
     // this cannot become an unhandled rejection.
-    void this.publishAccountUsage(sessionId, this.sessions[sessionId]);
+    const established = this.sessions[sessionId];
+    void this.publishAccountUsage(sessionId, established).then((published) =>
+      published ? undefined : this.publishContextOccupancy(sessionId, established),
+    );
     // A default window seed is replaced the same way,
     // unawaited; a resumed session's authoritative seed makes it a no-op.
     this.refreshContextWindowInBackground(sessionId, this.sessions[sessionId]);
