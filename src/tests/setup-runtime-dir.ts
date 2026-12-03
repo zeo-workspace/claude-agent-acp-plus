@@ -24,3 +24,12 @@ process.env.XDG_RUNTIME_DIR = dir;
 process.on("exit", () => {
   rmSync(dir, { recursive: true, force: true });
 });
+
+// The same trap for kyomei (2026-12-03): a session whose CLAUDE_CONFIG_DIR is a
+// kyomei folder reads its usage bars from `kyomei list --json`, and the
+// developer's own CLAUDE_CONFIG_DIR often is one. A path that cannot exist keeps
+// every test off the operator's vault; a test of that path sets its own fake.
+process.env.KYOMEI_BIN = join(dir, "no-kyomei");
+// And no test inherits the developer's CLAUDE_CONFIG_DIR, whose credentials
+// decide whether kyomei is asked at all: an empty directory holds no badge.
+process.env.CLAUDE_CONFIG_DIR = join(dir, "claude-config");
