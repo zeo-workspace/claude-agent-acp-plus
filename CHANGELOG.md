@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.42.0](https://github.com/zeo-workspace/claude-agent-acp-plus/compare/v0.41.2...v0.42.0) (2026-12-03)
+
+
+### Features
+
+* **usage:** read a kyomei folder's bars from kyomei, never from the CLI ([#261](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/261)) ([ce3f1bf](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/ce3f1bfd2306c36c9de80657b43e3c6aafd51919))
+
 ## [0.41.2](https://github.com/zeo-workspace/claude-agent-acp-plus/compare/v0.41.1...v0.41.2) (2026-12-02)
 
 
