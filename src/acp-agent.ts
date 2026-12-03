@@ -113,6 +113,7 @@ import { debugSessionTiming, SessionTiming } from "./session-timing.js";
 import { ContentBlockParam } from "@anthropic-ai/sdk/resources";
 import { BetaContentBlock, BetaRawContentBlockDelta } from "@anthropic-ai/sdk/resources/beta.mjs";
 import { execFile } from "node:child_process";
+import { holdsKyomeiBadge, readKyomeiLimits, runKyomei, sessionConfigDir } from "./kyomei-usage.js";
 import { randomUUID } from "node:crypto";
 import type { Stats } from "node:fs";
 import { existsSync } from "node:fs";
@@ -3228,13 +3229,34 @@ export class ClaudeAcpAgent {
       // A sample another process already paid for, when this call is allowed to
       // take one. `null` covers every failure the cache can have, so a broken
       // cache degrades to exactly the behaviour that existed before it.
-      const cached = cacheMaxAgeMs !== undefined ? await readFreshLimits(cacheMaxAgeMs) : null;
+      // A kyomei folder takes its numbers from kyomei, the account's one reader,
+      // and never asks the CLI: each of those requests spends the endpoint's
+      // hourly budget on the token kyomei shares (see kyomei-usage.ts). An
+      // account kyomei has not read yet publishes nothing -- the bars already
+      // shown stand, exactly as for an empty sample below.
+      // Checked synchronously first: a native login must reach the CLI on the
+      // same tick it always did, with no extra await in front of it.
+      const configDir = sessionConfigDir();
+      const fromKyomei = holdsKyomeiBadge(configDir)
+        ? await readKyomeiLimits(configDir, runKyomei, () => true)
+        : null;
+      if (fromKyomei?.kind === "unread") {
+        this.logger.log(`[usage/report] sessionId=${sessionId} outcome=kyomei-unread`);
+        return false;
+      }
+      const cached =
+        fromKyomei === null && cacheMaxAgeMs !== undefined
+          ? await readFreshLimits(cacheMaxAgeMs)
+          : null;
       const report =
+        fromKyomei?.report ??
         cached ??
         (await session.query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({
           skipBehaviors: true,
         }));
-      if (!cached && isEmptySample(report)) {
+      if (fromKyomei) {
+        this.logger.log(`[usage/report] sessionId=${sessionId} outcome=kyomei`);
+      } else if (!cached && isEmptySample(report)) {
         // The CLI's answer when its own usage request failed (a 429 included):
         // limits declared available, no window in them. Nothing is shared and
         // nothing published, so the bars already shown stand.
