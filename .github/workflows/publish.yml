@@ -69,7 +69,7 @@ jobs:
     env:
       TAG_NAME: ${{ inputs.tag || needs.release-please.outputs.tag_name }}
     steps:
-      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
       # The tag reaches only env and the checkout ref, never a shell line, and must
@@ -84,7 +84,7 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ env.TAG_NAME }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "lts/*"
           cache: "npm"
@@ -123,7 +123,7 @@ jobs:
     env:
       TAG_NAME: ${{ inputs.tag || needs.release-please.outputs.tag_name }}
     steps:
-      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
       - name: Validate the release tag
@@ -138,7 +138,7 @@ jobs:
           # Publish the tagged commit, not the dispatching branch's head.
           ref: ${{ env.TAG_NAME }}
       # Setup .npmrc file to publish to npm
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "lts/*"
           registry-url: "https://registry.npmjs.org"
