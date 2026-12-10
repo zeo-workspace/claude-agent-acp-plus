@@ -93,6 +93,18 @@ updates:
       # fork enforces that order from its side.
       - dependency-name: "@anthropic-ai/claude-agent-sdk"
       - dependency-name: "@anthropic-ai/claude-agent-sdk-*"
+      # standardwebhooks 1.4.0 added @stablelib/ed25519, which carries
+      # GHSA-x3ff-w252-2g7j (signature malleability, no fixed release; every
+      # version <=2.0.2 is affected). It arrives transitively through
+      # @anthropic-ai/sdk, whose range (^1.0.0) accepts 1.3.0 and 1.4.x alike,
+      # so holding the SDK would not keep it out -- this hold is on the
+      # package that brings it in. The adapter never verifies a webhook, so
+      # the flaw is unreachable here, but osv-scan fails on it and an
+      # unreachable red still blocks every PR. Dependabot PR #268 (2026-12-10)
+      # is where it surfaced. Lift this when @stablelib/ed25519 publishes a
+      # fix or standardwebhooks drops it.
+      - dependency-name: "standardwebhooks"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
     # Release cooldown: don't adopt a version published <7 days ago
     # (mitigates freshly-compromised releases).
     #
