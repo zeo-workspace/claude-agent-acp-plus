@@ -57,6 +57,13 @@ import { fileURLToPath } from "node:url";
  *     worktree sandbox escape), and background Bash commands that finish at once
  *     no longer lose their output.
  *
+ *   - **0.3.332 -> 0.3.341, 2026-12-10, by hand.** With ACP SDK 2.14.0 (schema v1.37: a
+ *     disposed MCP-over-ACP registration now answers -32002, Resource not found, where it
+ *     answered -33001) and @anthropic-ai/sdk 1.20.0; the cooldown is waived by the operator
+ *     (2026-12-10). Bundles CLI 2.1.341. The background-subagent probe was re-run over ACP
+ *     stdio: the launch turn ended (end_turn) in 15.1 s with the subagent still sleeping,
+ *     the next in 0.7 s; after 75 s two more in 0.6 s each, the last confirming the
+ *     completion had been delivered. No turn hung.
  *   - **0.3.331 -> 0.3.332, 2026-11-25, by hand.** `setPermissionMode()` names the mode now
  *     in effect, which session-mode.ts records instead of the one asked for.
  *   - **0.3.325 -> 0.3.331, 2026-11-24, by hand (parity round 26, item 232).**
@@ -102,7 +109,7 @@ const MIRROR_ROOT = join(HERE, "..", "..");
 const FORK_ROOT = join(MIRROR_ROOT, "..", "fork");
 
 const SDK = "@anthropic-ai/claude-agent-sdk";
-const PINNED = "0.3.332";
+const PINNED = "0.3.341";
 
 function readJson(path: string): Record<string, any> {
   return JSON.parse(readFileSync(path, "utf8"));
