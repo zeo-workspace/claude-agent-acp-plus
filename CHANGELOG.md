@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.42.2](https://github.com/zeo-workspace/claude-agent-acp-plus/compare/v0.42.1...v0.42.2) (2026-12-10)
+
+
+### Miscellaneous Chores
+
+* **deps:** agent SDK 0.3.341 (CLI 2.1.341), ACP SDK 2.14.0 ([#275](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/275)) ([64f9aae](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/64f9aae37be3e918a3d0cd0edab88f715d6941c9))
+
 ## [0.42.1](https://github.com/zeo-workspace/claude-agent-acp-plus/compare/v0.42.0...v0.42.1) (2026-12-10)
 
 
