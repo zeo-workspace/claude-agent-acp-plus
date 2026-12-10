@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.42.1](https://github.com/zeo-workspace/claude-agent-acp-plus/compare/v0.42.0...v0.42.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **deps:** override minimatch to 11.0.10 (GHSA-3924-r96c-gp9w) ([#269](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/269)) ([307959f](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/307959ff7b4e9f57f963dfe5fca8c1748d665c5f))
+
+
+### Miscellaneous Chores
+
+* **dependabot:** hold standardwebhooks at 1.3.x (GHSA-x3ff-w252-2g7j) ([#270](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/270)) ([126c8de](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/126c8de382cfde00b648b13a52cee29828a5dc3f))
+* **deps:** bump @babel/runtime from 7.29.16 to 7.29.17 ([#274](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/274)) ([01efc27](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/01efc27e89de18fb3ff4963b1f9828b9c4c5a28b))
+* **deps:** bump cross-spawn from 7.1.1 to 7.1.2 ([#264](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/264)) ([e25cb4b](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/e25cb4b88465f3416205a1eaed0be8327031befc))
+* **deps:** bump the actions group across 1 directory with 3 updates ([#272](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/272)) ([489e978](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/489e978228a6a3be04b0a4af907c0dfcd703eeb9))
+* **deps:** bump the minor group with 9 updates ([#273](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/273)) ([a88d93a](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/a88d93ae48331fb3a61f8e470e3333c461403e77))
+
 ## [0.42.0](https://github.com/zeo-workspace/claude-agent-acp-plus/compare/v0.41.2...v0.42.0) (2026-12-03)
 
 
