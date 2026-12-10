@@ -416,9 +416,11 @@ describe("MCP-over-ACP round trip (§6.69 step 3, §6.13 plus half)", () => {
   });
 
   it("fails the CLI's initialize when the client no longer serves the server", async () => {
-    // An outer binding failure (here -33001, no registration) means nothing is
-    // there to proxy: the CLI must mark the server failed, so Plus's
-    // "failed to start" notice fires, rather than show a server with no tools.
+    // An outer binding failure (no registration) means nothing is there to proxy:
+    // the CLI must mark the server failed, so Plus's "failed to start" notice
+    // fires, rather than show a server with no tools. The code is -32002 (Resource
+    // not found) since ACP SDK 2.14.0 (schema v1.37); 2.12.x answered -33001. Only
+    // the HTTP bridge still maps it to -33001. The adapter never reads the code.
     const { config, registration } = await openSession();
     await registration.dispose();
     const cli = cliTransport();
@@ -428,7 +430,7 @@ describe("MCP-over-ACP round trip (§6.69 step 3, §6.13 plus half)", () => {
       capabilities: {},
     });
     expect(reply.result).toBeUndefined();
-    expect(reply.error?.code).toBe(-33001);
+    expect(reply.error?.code).toBe(-32002);
     expect(reply.error?.message).toMatch(/zeo-lsp/);
   });
 
