@@ -1,4 +1,5 @@
 import { RequestError } from "@agentclientprotocol/sdk/unstable";
+import { outdatedCliError } from "./cli-delivery.js";
 import type { SDKStartupFailureReason } from "@anthropic-ai/claude-agent-sdk";
 
 /** Makes the CLI write an `error_during_execution` result with a
@@ -24,6 +25,8 @@ const AUTH_REQUIRED_REASONS: ReadonlySet<SDKStartupFailureReason> = new Set([
  *  `Invalid proxy URL in HTTPS_PROXY: … Fix or unset HTTPS_PROXY and restart
  *  Claude Code.`; `data.startupFailureReason` carries the reason. */
 export function startupFailureError(error: unknown): RequestError | undefined {
+  const outdated = outdatedCliError(error);
+  if (outdated) return outdated;
   if (!(error instanceof Error)) return undefined;
   const reason = (error as { startupFailureReason?: unknown }).startupFailureReason;
   if (typeof reason !== "string" || reason === "") return undefined;

@@ -1,3 +1,4 @@
+import { RequestError } from "@agentclientprotocol/sdk/unstable";
 import type { Options } from "@anthropic-ai/claude-agent-sdk";
 
 /** How an option reaches the Claude CLI: in a flag, or over stdin in the SDK's initialize request. */
@@ -12,11 +13,9 @@ export type CliDelivery = NonNullable<Options["mcpServersDelivery"]>;
  * `headers` (API keys, bearer tokens) sit on the CLI's command line, where any other user of the
  * machine can read them in `/proc/<pid>/cmdline` (SDK 0.3.326 `sdk.d.ts`, `mcpServersDelivery`).
  *
- * - `'initialize'` for the CLI bundled with the SDK (the one plus spawns unless
- *   `CLAUDE_CODE_EXECUTABLE` is set): over stdin, in the SDK's initialize request.
- * - `'argv'` for a CLI that `CLAUDE_CODE_EXECUTABLE` names: its version is unknown, and a CLI too
- *   old to read them over stdin fails the session at startup (CLI 2.1.323: "too old to read MCP
- *   servers from the initialize request", "unknown option '--initialize-fields=settings'").
+ * - `'initialize'` for every CLI: over stdin, in the SDK's initialize request. That includes a CLI
+ *   that `CLAUDE_CODE_EXECUTABLE` names (upstream #1741), which must then be 2.1.328 or newer; an
+ *   older one fails the session at startup with {@link outdatedCliError}'s message.
  * - `settings` stay `'argv'` when the client's `extraArgs` carry `settings` (the CLI refuses both
  *   at once: "--initialize-fields=settings cannot be used with --settings") or `sdk-url` (such a
  *   session cannot read the request at launch, and the SDK keeps its MCP servers in the flag too).
@@ -25,13 +24,35 @@ export type CliDelivery = NonNullable<Options["mcpServersDelivery"]>;
  * to compile if a later SDK drops it. Spread before the client's own options, so a client's
  * explicit `mcpServersDelivery`/`settingsDelivery` wins.
  */
-export function cliDelivery(
-  clientExtraArgs: Options["extraArgs"],
-  env: Record<string, string | undefined> = process.env,
-): { mcpServersDelivery: CliDelivery; settingsDelivery: CliDelivery } {
-  const delivery: CliDelivery = env.CLAUDE_CODE_EXECUTABLE ? "argv" : "initialize";
+export function cliDelivery(clientExtraArgs: Options["extraArgs"]): {
+  mcpServersDelivery: CliDelivery;
+  settingsDelivery: CliDelivery;
+} {
   const settingsInFlag = Object.keys(clientExtraArgs ?? {}).some(
     (name) => name === "settings" || name === "sdk-url" || name.startsWith("sdk-url="),
   );
-  return { mcpServersDelivery: delivery, settingsDelivery: settingsInFlag ? "argv" : delivery };
+  return {
+    mcpServersDelivery: "initialize",
+    settingsDelivery: settingsInFlag ? "argv" : "initialize",
+  };
+}
+
+// The two startup failures of a CLI too old to read MCP servers and settings over stdin
+// (CLI 2.1.323).
+const OUTDATED_CLI = /is too old to read MCP servers|unknown option '--initialize-fields/;
+
+/**
+ * One actionable error for a CLI that `CLAUDE_CODE_EXECUTABLE` names and that is too old for
+ * stdin delivery, instead of the CLI's bare exit text. Ported from upstream #1741.
+ */
+export function outdatedCliError(
+  error: unknown,
+  env: Record<string, string | undefined> = process.env,
+): RequestError | undefined {
+  const named = env.CLAUDE_CODE_EXECUTABLE;
+  if (!named || !(error instanceof Error) || !OUTDATED_CLI.test(error.message)) return undefined;
+  return RequestError.internalError(
+    { details: error.message },
+    `The Claude Code that CLAUDE_CODE_EXECUTABLE names (${named}) is too old: it cannot take a session's MCP servers and settings over stdin. Update it to 2.1.328 or newer, or unset CLAUDE_CODE_EXECUTABLE to use the Claude Code that comes with the adapter.`,
+  );
 }
