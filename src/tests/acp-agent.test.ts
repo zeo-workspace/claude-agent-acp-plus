@@ -2421,6 +2421,21 @@ describe("subagent transcript replay", () => {
 });
 
 describe("escape markdown", () => {
+  // Upstream #1801 (parity round 27, item 255).
+  it.each([
+    ["an info string", "a", "console", "```console\na\n```"],
+    [
+      "a lengthened fence with an info string",
+      "```\nx\n```",
+      "console",
+      "````console\n```\nx\n```\n````",
+    ],
+    ["a fence indented by 3 spaces", "   ```\nx", "", "````\n   ```\nx\n````"],
+    ["no fence indented by 4 spaces", "    ```\nx", "", "```\n    ```\nx\n```"],
+  ])("handles %s", (_name, text, info, expected) => {
+    expect(markdownEscape(text, info)).toEqual(expected);
+  });
+
   it("should escape markdown characters", () => {
     let text = "Hello *world*!";
     let escaped = markdownEscape(text);

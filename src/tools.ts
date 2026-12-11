@@ -474,13 +474,7 @@ export function toolInfoFromToolUse(
             ? "Report findings: none found"
             : `Report ${findings.length} finding${findings.length === 1 ? "" : "s"}`,
         kind: "think",
-        content: findings.map((finding) => ({
-          type: "content" as const,
-          content: {
-            type: "text" as const,
-            text: `**${finding.file}${finding.line ? `:${finding.line}` : ""}** — ${finding.summary}`,
-          },
-        })),
+        content: reportFindingsDisplay(findings),
       };
     }
 
@@ -956,7 +950,7 @@ export function toolUpdateFromToolResult(
               type: "content",
               content: {
                 type: "text",
-                text: `\`\`\`console\n${output.trimEnd()}\n\`\`\``,
+                text: markdownEscape(output.trimEnd(), "console"),
               },
             },
           ],
@@ -1002,6 +996,13 @@ export function toolUpdateFromToolResult(
         stripAgentTrailerFromContent(toolResult.content),
         "is_error" in toolResult ? toolResult.is_error : false,
       );
+    }
+
+    case "ReportFindings": {
+      // Upstream #1774: the result is only an acknowledgement ("N findings reported."), which
+      // would replace the findings list the tool use showed; keep the same list instead.
+      const findings = (toolUse?.input as ReportFindingsInput | undefined)?.findings ?? [];
+      return findings.length > 0 ? { content: reportFindingsDisplay(findings) } : {};
     }
 
     case "Skill": {
@@ -1485,14 +1486,31 @@ export function taskStateToPlanEntries(state: TaskState): PlanEntry[] {
   }));
 }
 
-export function markdownEscape(text: string): string {
+/**
+ * Wraps `text` in a code fence longer than any backtick fence in it, with `info` (e.g.
+ * `console`) after the opening fence. CommonMark lets a closing fence be indented by up to
+ * three spaces, so those lines count too (upstream #1801): Bash output holding a ``` line
+ * used to close a fixed console fence early and turn every later message into code.
+ */
+export function markdownEscape(text: string, info = ""): string {
   let escape = "```";
-  for (const [m] of text.matchAll(/^```+/gm)) {
-    while (m.length >= escape.length) {
+  for (const [, fence] of text.matchAll(/^ {0,3}(`{3,})/gm)) {
+    while (fence.length >= escape.length) {
       escape += "`";
     }
   }
-  return escape + "\n" + text + (text.endsWith("\n") ? "" : "\n") + escape;
+  return escape + info + "\n" + text + (text.endsWith("\n") ? "" : "\n") + escape;
+}
+
+/** The findings of a ReportFindings input, as the user reads them (upstream #1774). */
+function reportFindingsDisplay(findings: ReportFindingsInput["findings"]): ToolCallContent[] {
+  return findings.map((finding) => ({
+    type: "content" as const,
+    content: {
+      type: "text" as const,
+      text: `**${finding.file}${finding.line ? `:${finding.line}` : ""}** — ${finding.summary}`,
+    },
+  }));
 }
 
 interface DiffToolResponseHunk {
