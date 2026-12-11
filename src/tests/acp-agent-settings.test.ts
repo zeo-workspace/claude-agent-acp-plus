@@ -1003,6 +1003,65 @@ describe("ClaudeAcpAgent settings", () => {
     );
   });
 
+  // Upstream #1767 (parity round 27, item 255): ANTHROPIC_MODEL from the settings `env` block.
+  it.each([
+    {
+      name: "settings env picks the model",
+      env: "claude-opus-4-6",
+      launch: undefined,
+      expected: "claude-opus-4-6",
+    },
+    {
+      name: "settings env wins over the launch env",
+      env: "claude-opus-4-6",
+      launch: "claude-sonnet-4-6",
+      expected: "claude-opus-4-6",
+    },
+    {
+      name: "an empty settings env falls through to settings.model",
+      env: "",
+      launch: "claude-opus-4-6",
+      expected: "claude-sonnet-4-6",
+    },
+  ])("$name", async ({ env, launch, expected }) => {
+    const originalEnv = process.env.ANTHROPIC_MODEL;
+    if (launch === undefined) delete process.env.ANTHROPIC_MODEL;
+    else process.env.ANTHROPIC_MODEL = launch;
+    await fs.promises.writeFile(
+      path.join(tempDir, "settings.json"),
+      JSON.stringify({ model: "claude-sonnet-4-6", env: { ANTHROPIC_MODEL: env } }),
+    );
+    const projectDir = path.join(tempDir, "project");
+    await fs.promises.mkdir(projectDir, { recursive: true });
+    querySpy.mockImplementation(
+      () =>
+        makeMockQuery({
+          initializationResult: async () => ({
+            models: [
+              { value: "default", displayName: "Default", description: "" },
+              { value: "claude-sonnet-4-6", displayName: "Claude Sonnet 4.6", description: "" },
+              { value: "claude-opus-4-6", displayName: "Claude Opus 4.6", description: "" },
+            ],
+          }),
+        }) as any,
+    );
+    try {
+      const { ClaudeAcpAgent } = await import("../acp-agent.js");
+      const agent: ClaudeAcpAgentType = new ClaudeAcpAgent(createMockClient());
+      const response = await (agent as any).createSession({
+        cwd: projectDir,
+        mcpServers: [],
+        _meta: { disableBuiltInTools: true },
+      });
+      expect(response.configOptions?.find((o: any) => o.id === "model")?.currentValue).toBe(
+        expected,
+      );
+    } finally {
+      if (originalEnv === undefined) delete process.env.ANTHROPIC_MODEL;
+      else process.env.ANTHROPIC_MODEL = originalEnv;
+    }
+  });
+
   it("skips the initial setModel when the resolved value matches the SDK's model list verbatim", async () => {
     // Covers the launcher case from PR #646: the launcher bakes the model into
     // ANTHROPIC_MODEL, the SDK already starts on that model, and a second

@@ -2421,6 +2421,21 @@ describe("subagent transcript replay", () => {
 });
 
 describe("escape markdown", () => {
+  // Upstream #1801 (parity round 27, item 255).
+  it.each([
+    ["an info string", "a", "console", "```console\na\n```"],
+    [
+      "a lengthened fence with an info string",
+      "```\nx\n```",
+      "console",
+      "````console\n```\nx\n```\n````",
+    ],
+    ["a fence indented by 3 spaces", "   ```\nx", "", "````\n   ```\nx\n````"],
+    ["no fence indented by 4 spaces", "    ```\nx", "", "```\n    ```\nx\n```"],
+  ])("handles %s", (_name, text, info, expected) => {
+    expect(markdownEscape(text, info)).toEqual(expected);
+  });
+
   it("should escape markdown characters", () => {
     let text = "Hello *world*!";
     let escaped = markdownEscape(text);
@@ -12617,6 +12632,8 @@ describe("deferred settlement for live background subagents (issues #864/#866)",
       expect(JSON.stringify(continuation)).toContain(
         "Implement the following plan:\\n\\nImplement it",
       );
+      // The adapter's own text carries no human origin (#1785).
+      expect(JSON.stringify(continuation)).not.toContain('"origin"');
       // Settled by the continuation's own result, not the pre-restart hold.
       expect(response.stopReason).toBe("max_tokens");
       expect(updates).toContainEqual(
@@ -14691,7 +14708,7 @@ describe("turn steering (_session/steering)", () => {
     await agent.sessions["test-session"]?.consumer;
   });
 
-  it("injects (outcome 'injected') a priority:'now' message into the running turn without spawning a new turn", async () => {
+  it("injects (outcome 'injected') a priority:'next' message into the running turn without spawning a new turn", async () => {
     const agent = createMockAgent();
     const captured: any[] = [];
     injectGeneratorSession(agent, (input) => {
@@ -14729,11 +14746,12 @@ describe("turn steering (_session/steering)", () => {
     await expect(turn).resolves.toEqual(expect.objectContaining({ stopReason: "end_turn" }));
     expect(agent.sessions["test-session"].turnQueue).toHaveLength(0);
 
-    // The pushed message carried priority:'now' and a fresh uuid (matching no
-    // queued turn, so its echo is dropped rather than settling anything).
+    // The pushed message carried priority:'next' (upstream #1809) and a fresh
+    // uuid (matching no queued turn, so its echo is dropped rather than
+    // settling anything).
     expect(captured).toHaveLength(1);
     const injected = captured[0];
-    expect(injected.priority).toBe("now");
+    expect(injected.priority).toBe("next");
     expect(typeof injected.uuid).toBe("string");
     expect(JSON.stringify(injected.message.content)).toContain("also handle X");
   });
@@ -15096,6 +15114,8 @@ describe("turn steering (_session/steering)", () => {
     expect(JSON.stringify(continuation)).toContain(
       "Implement the following plan:\\n\\nImplement it",
     );
+    // The adapter's own text carries no human origin (#1785).
+    expect(JSON.stringify(continuation)).not.toContain('"origin"');
     expect(updates).toContainEqual(
       expect.objectContaining({
         update: expect.objectContaining({
@@ -15648,7 +15668,7 @@ describe("turn steering (_session/steering)", () => {
     },
   );
 
-  it("always injects at 'now' priority, ignoring any client-supplied priority", async () => {
+  it("always injects at 'next' priority, ignoring any client-supplied priority", async () => {
     const agent = createMockAgent();
     const captured: any[] = [];
     injectGeneratorSession(agent, (input) => {
@@ -15672,16 +15692,16 @@ describe("turn steering (_session/steering)", () => {
 
     // Delivery priority is an internal detail, not part of the wire contract.
     // Even if a client sneaks a `priority` field into the params, it's ignored
-    // and the message is always delivered at 'now'.
+    // and the message is always delivered at 'next' (upstream #1809).
     const res = await agent.steer({
       sessionId: "test-session",
       prompt: [{ type: "text", text: "queue this after" }],
-      priority: "next",
+      priority: "now",
     } as any);
     await turn;
 
     expect(res.outcome).toBe("injected");
-    expect(captured[0]?.priority).toBe("now");
+    expect(captured[0]?.priority).toBe("next");
   });
 });
 

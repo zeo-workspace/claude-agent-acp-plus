@@ -475,6 +475,20 @@ describe("Bash terminal output", () => {
       expect(update._meta).toBeUndefined();
     });
 
+    it("keeps output holding a code fence inside its console block (#1801)", () => {
+      const toolResult = makeBashResult("```tasks\nnot done\n```\nafter the block\n", "", 0);
+      const update = toolUpdateFromToolResult(toolResult, bashToolUse, false);
+      expect(update.content).toEqual([
+        {
+          type: "content",
+          content: {
+            type: "text",
+            text: "````console\n```tasks\nnot done\n```\nafter the block\n````",
+          },
+        },
+      ]);
+    });
+
     it("should return no content with _meta when supportsTerminalOutput is true", () => {
       const toolResult = makeBashResult("file1.txt\nfile2.txt", "", 0);
       const update = toolUpdateFromToolResult(toolResult, bashToolUse, true);
@@ -3640,6 +3654,12 @@ describe("Skill tool rendering", () => {
       expect(skillMeta("apps/web:deploy", root).skillPath).toBe(file);
     });
 
+    it("does not resolve a scoped name to an unscoped skill with the same trailing name (#1776)", () => {
+      const file = writeSkill(".claude/skills/zz-parity27-foo");
+      expect(skillMeta("plugin:zz-parity27-foo", root).skillPath).toBeUndefined();
+      expect(skillMeta("zz-parity27-foo", root).skillPath).toBe(file);
+    });
+
     it("resolves a plugin skill spelled plugin:name", () => {
       const file = writeSkill(".claude/plugins/reviewer/skills/audit");
       expect(skillMeta("reviewer:audit", root).skillPath).toBe(file);
@@ -3752,5 +3772,34 @@ describe("toolInfoFromToolUse - MCP titles (#1674)", () => {
     expect(toolInfoFromToolUse({ name: "mcp____x", id: "t4", input: {} }, false).title).toBe(
       "mcp____x",
     );
+  });
+});
+
+// Upstream #1774 (parity round 27, item 255): the result of ReportFindings is only an
+// acknowledgement and must not replace the findings list.
+describe("toolUpdateFromToolResult - ReportFindings", () => {
+  const findingsUse = {
+    type: "tool_use",
+    id: "toolu_findings_2",
+    name: "ReportFindings",
+    input: { findings: [{ file: "src/foo.ts", line: 42, summary: "Off-by-one" }] },
+  };
+  const ack = (text: string) => ({
+    type: "tool_result" as const,
+    tool_use_id: "toolu_findings_2",
+    content: [{ type: "text" as const, text }],
+  });
+
+  it("keeps the findings list", () => {
+    expect(toolUpdateFromToolResult(ack("1 findings reported."), findingsUse, false)).toEqual({
+      content: [
+        { type: "content", content: { type: "text", text: "**src/foo.ts:42** — Off-by-one" } },
+      ],
+    });
+  });
+
+  it("sends nothing when there are no findings", () => {
+    const empty = { ...findingsUse, input: { findings: [] } };
+    expect(toolUpdateFromToolResult(ack("0 findings reported."), empty, false)).toEqual({});
   });
 });

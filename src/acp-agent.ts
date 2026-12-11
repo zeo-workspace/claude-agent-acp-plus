@@ -55,6 +55,8 @@ import {
   StopReason,
   McpOverAcpCaller,
 } from "@agentclientprotocol/sdk/unstable";
+import { AUTO_MODE_ASKS, isFailedResult } from "./result-failure.js";
+import { readSkippedSettings, rejectSkippedSettings } from "./skipped-settings.js";
 import {
   AgentInfo,
   CanUseTool,
@@ -439,6 +441,16 @@ const STEER_METHOD = "_session/steering";
  *  awaiting user input (see `Session.pendingUserInputCount`). */
 const STEER_PRIORITY_NOW = "now" as const;
 const STEER_PRIORITY_LATER = "later" as const;
+/** The default for a steer since upstream #1809 (parity round 27, item 251):
+ *  Claude Code takes the message in at the next tool boundary of the running
+ *  cycle, with the tool results, or runs it right after that cycle when no
+ *  tool call follows. Unlike {@link STEER_PRIORITY_NOW} it neither aborts the
+ *  generation mid-sentence nor moves a foreground Bash, Agent or MCP call to
+ *  the background (Claude then reads "Command was moved to the background"
+ *  instead of the output). The cost: a steer can wait behind a long tool call;
+ *  `session/cancel` still stops Claude at once. `now` is kept for the goal
+ *  control, whose `/goal` must not wait behind a goal's Stop-hook loop. */
+const STEER_PRIORITY_NEXT = "next" as const;
 
 /** Request-level steering options. `promptRequired` is opt-in so existing Hosts
  *  keep the established idle fallback behavior. */
@@ -793,7 +805,11 @@ type Turn = {
   deferredSettle?: PromptResponse;
   /** Uuids of `steer()`-injected messages the SDK has not replayed back yet.
    *
-   *  A steer is normally delivered at {@link STEER_PRIORITY_NOW}. Up to CLI
+   *  A steer is normally delivered at {@link STEER_PRIORITY_NEXT} since
+   *  upstream #1809: joined at a tool boundary (ONE result stamped with both
+   *  uuids) or run as a SECOND cycle after the running cycle's result — the
+   *  same two shapes this lane already settles. The goal control still uses
+   *  {@link STEER_PRIORITY_NOW}. Up to CLI
    *  2.1.285 that ABORTED the running cycle: it emitted its own human-origin
    *  `result` — indistinguishable from a turn's terminal one — and the steered
    *  message ran as a SECOND cycle (CLI 2.1.220). Since SDK 0.3.286 (CLI
@@ -3101,11 +3117,16 @@ export class ClaudeAcpAgent {
   async goal(params: GoalRequest): Promise<GoalControlResponse> {
     const command = params.action === "set" ? `/goal ${params.objective}` : "/goal clear";
     const prompt = [{ type: "text" as const, text: command }];
-    const steering = await this.steer({
-      sessionId: params.sessionId,
-      prompt,
-      _meta: { steering: { idleBehavior: "promptRequired" } },
-    });
+    // At `now`: while a goal keeps the turn going, a `/goal` at the default
+    // `next` could wait behind its Stop-hook workflow (upstream #1809).
+    const steering = await this.steer(
+      {
+        sessionId: params.sessionId,
+        prompt,
+        _meta: { steering: { idleBehavior: "promptRequired" } },
+      },
+      { interrupt: true },
+    );
     if (steering.outcome === "promptRequired") {
       await this.prompt({ sessionId: params.sessionId, prompt });
     }
@@ -3655,9 +3676,10 @@ export class ClaudeAcpAgent {
    *  into the in-flight turn. The injected message's echo carries a uuid that
    *  matches no queued turn, so the consumer drops it as an unrelated replay
    *  without promoting/settling anything. It is normally delivered at {@link
+   *  STEER_PRIORITY_NEXT} (a tool boundary of the running cycle, or a cycle of
+   *  its own right after it); `interrupt` (the goal control) uses {@link
    *  STEER_PRIORITY_NOW}, which since SDK 0.3.286 joins the running turn
-   *  (running shells, agents and MCP calls move to the background) rather than
-   *  stopping it. While a permission or elicitation is awaiting user input it uses
+   *  (running shells, agents and MCP calls move to the background). While a permission or elicitation is awaiting user input it uses
    *  {@link STEER_PRIORITY_LATER} instead, because interrupting that SDK
    *  callback cancels the ACP request and can strand the prompt (IJAI-1191).
    *  The steered message's own output streams via `session/update`, not this
@@ -3835,7 +3857,7 @@ export class ClaudeAcpAgent {
     }
   }
 
-  async steer(params: SteerRequest): Promise<SteerResponse> {
+  async steer(params: SteerRequest, options: { interrupt?: boolean } = {}): Promise<SteerResponse> {
     const sessionId = params.sessionId;
     const session = this.sessions[sessionId];
     if (!session) {
@@ -3882,7 +3904,11 @@ export class ClaudeAcpAgent {
     // elicitation card open must not pre-empt it — the interrupt cancels that
     // ACP request — so it waits for the LAST such request to settle instead.
     userMessage.priority =
-      (session.pendingUserInputCount ?? 0) > 0 ? STEER_PRIORITY_LATER : STEER_PRIORITY_NOW;
+      (session.pendingUserInputCount ?? 0) > 0
+        ? STEER_PRIORITY_LATER
+        : options.interrupt
+          ? STEER_PRIORITY_NOW
+          : STEER_PRIORITY_NEXT;
     // Mark before the push and in the same synchronous section as the in-flight
     // check: the interrupt can have the CLI finalizing the aborted cycle by the
     // time the consumer next runs, and an unmarked result would settle the turn
@@ -5155,6 +5181,14 @@ export class ClaudeAcpAgent {
           case "system":
             switch (message.subtype) {
               case "init":
+                // The mode at the start of the turn (upstream #1740, see `modeReported`).
+                if (message.permissionMode) {
+                  await this.sessionModes.modeReported(
+                    params.sessionId,
+                    session,
+                    message.permissionMode,
+                  );
+                }
                 // Latch the lifecycle capability so cancel() routes orphan
                 // accounting through `orphanCommands` (per-uuid, exact)
                 // instead of the coalescing-blind count. Never unlatch: init
@@ -5216,6 +5250,14 @@ export class ClaudeAcpAgent {
                 );
                 break;
               case "status": {
+                // The mode after a change (upstream #1740, see `modeReported`).
+                if (message.permissionMode) {
+                  await this.sessionModes.modeReported(
+                    params.sessionId,
+                    session,
+                    message.permissionMode,
+                  );
+                }
                 // Compaction is reported as ONE tool lifecycle rather than the
                 // assistant-text banners this branch used to emit (R2.1). The
                 // banners needed a boolean in-progress guard because the SDK
@@ -6145,7 +6187,7 @@ export class ClaudeAcpAgent {
                   const pendingGoalUpdate = session.pendingGoalUpdate;
                   session.pendingGoalUpdate = undefined;
                   const goalCommandFailed =
-                    message.is_error ||
+                    isFailedResult(message) ||
                     message.stop_reason === "refusal" ||
                     ("result" in message &&
                       message.is_error &&
@@ -6464,7 +6506,7 @@ export class ClaudeAcpAgent {
               // steered command's outcome: keep it on the steer lane and let
               // the cycle after the pending echo decide the turn.
               if (
-                message.is_error &&
+                isFailedResult(message) &&
                 isSteering(session.activeTurn) &&
                 session.activeTurn.steeredEchoes.size > 0
               ) {
@@ -6472,7 +6514,7 @@ export class ClaudeAcpAgent {
                 break;
               }
 
-              if (!message.is_error && lastAssistantModel !== null) {
+              if (!isFailedResult(message) && lastAssistantModel !== null) {
                 const activeTurnId = session.activeTurn?.promptUuid;
                 await sessionFailures.clear(
                   (failure) =>
@@ -6495,7 +6537,7 @@ export class ClaudeAcpAgent {
                     stopReason = "max_tokens";
                     break;
                   }
-                  if (message.is_error) {
+                  if (isFailedResult(message)) {
                     await failActiveWithSessionFailure(
                       providerFailureCategory(lastAssistantError, lastAssistantWasUsageLimit),
                       internalErrorForClient(
@@ -10290,6 +10332,8 @@ export class ClaudeAcpAgent {
       // MCP servers and settings over stdin, not on the CLI's argv (#1647, #1669). Before the user
       // spread, so a client's own `mcpServersDelivery`/`settingsDelivery` wins.
       ...cliDelivery(userProvidedOptions?.extraArgs),
+      // Before `userProvidedOptions`, so a client's `false` wins (#1814).
+      ...AUTO_MODE_ASKS,
       ...userProvidedOptions,
       ...(settings && { settings }),
       env,
@@ -10350,9 +10394,11 @@ export class ClaudeAcpAgent {
           {
             hooks: [
               createPostToolUseHook({
+                // Claude Code reports the mode in a `status` frame too: the
+                // first of the two is recorded (upstream #1740).
                 onEnterPlanMode: async () => {
-                  await this.sessionModes.publishCurrent(sessionId, "plan");
-                  await this.updateConfigOption(sessionId, MODE_CONFIG_ID, "plan");
+                  const entered = this.sessions[sessionId];
+                  if (entered) await this.sessionModes.modeReported(sessionId, entered, "plan");
                 },
               }),
             ],
@@ -10494,6 +10540,22 @@ export class ClaudeAcpAgent {
       // Upstream #1508: the CLI's own reason (bad proxy URL, wrong org sign-in, …) as an ACP
       // error, instead of "Claude Code process exited with code 1".
       throw startupFailureError(error) ?? error;
+    }
+
+    // Upstream #1719: a settings file Claude Code skipped as invalid takes its
+    // permission rules, sandbox and hooks with it, so the session does not
+    // start. Inline, not in the background like the ultracode read: CLI 2.1.341
+    // answers get_settings right after initialization (parity round 27).
+    const skippedSettings = await readSkippedSettings(q, (error) =>
+      this.logger.error(`get_settings failed at session start: ${error}`),
+    );
+    if (skippedSettings.length > 0) {
+      try {
+        q.close();
+      } catch (closeError) {
+        this.logger.error(`Failed to close a query with skipped settings: ${closeError}`);
+      }
+      rejectSkippedSettings(skippedSettings);
     }
 
     if (
@@ -11986,15 +12048,18 @@ async function getAvailableModels(
   let resumedLiveRead = false;
 
   // Model priority (highest to lowest):
-  // 1. ANTHROPIC_MODEL environment variable
+  // 1. ANTHROPIC_MODEL: the settings `env` block wins over the launch environment, and an
+  //    empty value there falls through to settings.model (upstream #1767)
   // 2. settings.model (user configuration)
   // 3. the resumed session's live model (resumed sessions only)
   // 4. models[0] (default first model)
-  if (process.env.ANTHROPIC_MODEL) {
-    const match = resolveModelPreference(models, process.env.ANTHROPIC_MODEL);
+  const rawEnvModel = settings.env?.ANTHROPIC_MODEL ?? process.env.ANTHROPIC_MODEL;
+  const envModel = typeof rawEnvModel === "string" && rawEnvModel.trim() ? rawEnvModel : undefined;
+  if (envModel) {
+    const match = resolveModelPreference(models, envModel);
     if (match) {
       currentModel = match;
-      resolvedFromInput = process.env.ANTHROPIC_MODEL;
+      resolvedFromInput = envModel;
     }
   } else if (typeof settings.model === "string") {
     const match = resolveSettingsModel(models, settings.model, logger);
@@ -12103,26 +12168,40 @@ export function withDistinctModelNames<T extends { modelId: string; name: string
   );
 }
 
-function getAvailableSlashCommands(
+/** Claude Code's own commands that do nothing over ACP. Hidden only on rows the CLI marks
+ *  `builtin`, so a user's skill or command with the same name stays listed (upstream #1786,
+ *  parity round 27, item 255). `fast` is safe to hide: plus's Fast mode is the `fast` config
+ *  option driven by `fast_mode_state`, never the `/fast` command. */
+const HIDDEN_BUILT_IN_COMMANDS: ReadonlySet<string> = new Set([
+  "clear",
+  "agents",
+  "__remote-workflow",
+  "workflow-launch-exec",
+  "heapdump",
+  "extra-usage",
+  "design-consent",
+  "design-revoke",
+  "auto-mode-setup",
+  "fast",
+  "color",
+  "doctor",
+  "focus",
+  "reload-plugins",
+]);
+
+export function getAvailableSlashCommands(
   commands: SlashCommand[],
   // Names the CLI tagged terminal-bound on `system`/init (their UX lives in
   // the CLI's own terminal, which ACP clients aren't) — filtered alongside
   // the static list. Raw CLI names, matched before the MCP rename.
   terminalCommands?: readonly string[],
 ): AvailableCommand[] {
-  const UNSUPPORTED_COMMANDS = [
-    "clear",
-    "cost",
-    "keybindings-help",
-    "login",
-    "logout",
-    "output-style:new",
-    "release-notes",
-    "todos",
-  ];
-
   const advertised: AvailableCommand[] = commands
-    .filter((command) => !terminalCommands?.includes(command.name))
+    .filter(
+      (command) =>
+        !terminalCommands?.includes(command.name) &&
+        !(command.builtin && HIDDEN_BUILT_IN_COMMANDS.has(command.name)),
+    )
     .map((command) => {
       const input = command.argumentHint
         ? {
@@ -12140,8 +12219,7 @@ function getAvailableSlashCommands(
         description: command.description || "",
         input,
       };
-    })
-    .filter((command: AvailableCommand) => !UNSUPPORTED_COMMANDS.includes(command.name));
+    });
 
   // `/rewind` is handled fully locally by the adapter (story 006, R3.1), so it
   // is absent from the SDK command list; advertise it here with an input hint.
@@ -12427,9 +12505,12 @@ function resolveSkillPath(skillName: string, cwd?: string): string | undefined {
     // A `<prefix>:<name>` skill is either directory-scoped or a plugin's; both spellings look identical.
     addCandidates(path.join(cwd, scope));
     candidates.push(path.join(cwd, ".claude/plugins", scope, "skills", name, "SKILL.md"));
+  } else {
+    // Upstream #1776 (issue #1475): a scoped name only lives in a scoped container; falling
+    // through here resolved `plugin:foo` to an unrelated unscoped `foo` skill.
+    addCandidates(cwd);
+    addCandidates(os.homedir());
   }
-  addCandidates(cwd);
-  addCandidates(os.homedir());
   return candidates.find((candidate) => existsSync(candidate));
 }
 

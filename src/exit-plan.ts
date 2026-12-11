@@ -196,7 +196,10 @@ export class ExitPlanCoordinator<
           },
           session_id: id,
           parent_tool_use_id: null,
-          origin: { kind: "human" },
+          // No `origin`: this is the adapter's own text around a plan Claude
+          // wrote, and auto mode reads `human` together with the question it
+          // answers (SDK 0.3.337). Claude Code runs it the same without one.
+          // Upstream #1785, parity round 27, item 245.
           uuid: promptUuid as `${string}-${string}-${string}-${string}-${string}`,
         }),
       };

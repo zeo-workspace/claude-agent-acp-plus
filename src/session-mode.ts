@@ -262,6 +262,33 @@ export class SessionModeManager<S extends SessionMode> {
     });
   }
 
+  /**
+   * Records the mode that Claude Code reports for `session`, and tells the
+   * client. Claude Code reports it in the `init` frame at the start of each
+   * turn and in a `status` frame after a change, including a change of its
+   * own: a session started in `auto` while settings disable Auto mode is in
+   * `default` a moment later, and without this the client keeps showing Auto
+   * while every call asks.
+   *
+   * Changes nothing for the mode already recorded (what a frame names after a
+   * change the adapter asked for), for a mode the session does not offer
+   * (logged), or for a frame of a query the session no longer runs on.
+   *
+   * Ported from upstream claude-agent-acp #1740, parity round 27, item 245.
+   */
+  async modeReported(sessionId: string, session: S, mode: string): Promise<void> {
+    if (this.options.getSession(sessionId) !== session) return;
+    if (session.modes.currentModeId === mode) return;
+    if (!this.isAvailable(session.modes.availableModes, mode)) {
+      this.options.logError(
+        `Claude Code reports permission mode "${mode}", which the session does not offer; keeping "${session.modes.currentModeId}".`,
+      );
+      return;
+    }
+    await this.publishCurrent(sessionId, mode);
+    await this.options.updateConfigOption(sessionId, MODE_CONFIG_ID, mode);
+  }
+
   async publishFallbackWarning(sessionId: string, session: SessionMode): Promise<void> {
     session.autoModeFallbackWarningPending = false;
     if (session.autoModeFallbackWarningShown) return;

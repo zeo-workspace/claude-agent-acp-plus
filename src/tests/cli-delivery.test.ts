@@ -2,12 +2,13 @@
 //
 // With the SDK default ('argv') a client MCP server's `env`/`headers` and the session's settings
 // sit on the CLI's command line, readable by other users of the machine. The bundled CLI takes
-// them over stdin ('initialize'); a CLI named by CLAUDE_CODE_EXECUTABLE keeps 'argv'.
+// them over stdin ('initialize'), and since upstream #1741 so does a CLI named by
+// CLAUDE_CODE_EXECUTABLE (which must be 2.1.328+; an older one gets outdatedCliError's message).
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Options } from "@anthropic-ai/claude-agent-sdk";
 import type { AcpClient, ClaudeAcpAgent as ClaudeAcpAgentType } from "../acp-agent.js";
-import { cliDelivery } from "../cli-delivery.js";
+import { cliDelivery, outdatedCliError } from "../cli-delivery.js";
 
 let capturedOptions: Options | undefined;
 vi.mock("@anthropic-ai/claude-agent-sdk", async () => {
@@ -42,23 +43,16 @@ vi.mock("../tools.js", async () => {
 
 describe("cliDelivery", () => {
   it("sends both over stdin for the bundled CLI", () => {
-    expect(cliDelivery(undefined, {})).toEqual({
+    expect(cliDelivery(undefined)).toEqual({
       mcpServersDelivery: "initialize",
       settingsDelivery: "initialize",
-    });
-  });
-
-  it("keeps both on argv for a CLI named by CLAUDE_CODE_EXECUTABLE", () => {
-    expect(cliDelivery(undefined, { CLAUDE_CODE_EXECUTABLE: "/opt/bin/claude" })).toEqual({
-      mcpServersDelivery: "argv",
-      settingsDelivery: "argv",
     });
   });
 
   it.each([["settings"], ["sdk-url"], ["sdk-url=ws://x"]])(
     "keeps settings on argv when the client's extraArgs carry %s",
     (name) => {
-      expect(cliDelivery({ [name]: "x" }, {})).toEqual({
+      expect(cliDelivery({ [name]: "x" })).toEqual({
         mcpServersDelivery: "initialize",
         settingsDelivery: "argv",
       });
@@ -97,5 +91,25 @@ describe("session options carry the delivery", () => {
       _meta: { claudeCode: { options: { mcpServersDelivery: "argv" } } },
     });
     expect(capturedOptions?.mcpServersDelivery).toBe("argv");
+  });
+});
+
+describe("outdatedCliError", () => {
+  const env = { CLAUDE_CODE_EXECUTABLE: "/opt/claude" };
+  it.each([
+    "Claude Code process exited with code 1. stderr: error: Claude Code is too old to read MCP servers from the initialize request",
+    "Claude Code process exited with code 1. stderr: error: unknown option '--initialize-fields=settings'",
+  ])("names CLAUDE_CODE_EXECUTABLE for %s", (message) => {
+    const error = outdatedCliError(new Error(message), env);
+    expect(error?.message).toContain("(/opt/claude) is too old");
+    expect(error?.data).toEqual({ details: message });
+  });
+
+  it("leaves other failures, a bundled CLI and non-errors alone", () => {
+    expect(outdatedCliError(new Error("exited with code 1"), env)).toBeUndefined();
+    expect(
+      outdatedCliError(new Error("unknown option '--initialize-fields=x'"), {}),
+    ).toBeUndefined();
+    expect(outdatedCliError("unknown option '--initialize-fields", env)).toBeUndefined();
   });
 });

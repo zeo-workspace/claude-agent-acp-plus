@@ -1,6 +1,6 @@
 /**
  * Task 1.2 (R1.1, R1.4) — a steered message is delivered at priority `later`
- * WHILE any permission or elicitation request is awaiting the user, and at `now`
+ * WHILE any permission or elicitation request is awaiting the user, and at `next`
  * otherwise.
  *
  * Authored test-first from the requirement alone. It asserts only what the wire
@@ -12,17 +12,17 @@
  * the requirement is about.
  *
  * The hostile halves, in the order the rule demands:
- *   1. WRONGLY RETURNS TO `now` — two requests open, one settles. A boolean, or a
+ *   1. WRONGLY RETURNS TO `next` — two requests open, one settles. A boolean, or a
  *      counter that resets instead of decrementing, reads "nothing pending" while
  *      the user is still being asked. (The design's own reason for a counter:
  *      parallel subagents ask concurrently.)
  *   2. WRONGLY STAYS AT `later` — every request settles, so the next steer must be
- *      `now` again. A counter that never decrements passes case 1 and fails here.
+ *      `next` again. A counter that never decrements passes case 1 and fails here.
  *   3. THE THIRD SETTLEMENT — a request that settles by REJECTING. It is neither of
  *      the two above and no wording in R1.1 points at it: "awaiting user input"
  *      ends when the request ends, however it ends. A decrement placed on the
  *      success path alone leaves the session pinned at `later` for good.
- * Only then the two benign fixtures (none pending → `now`; one pending → `later`).
+ * Only then the two benign fixtures (none pending → `next` (upstream #1809); one pending → `later`).
  */
 import { describe, it, expect } from "vitest";
 import { ClaudeAcpAgent, type AcpClient } from "../acp-agent.js";
@@ -192,7 +192,7 @@ describe("steering priority while user input is pending (R1.1)", () => {
     await turn;
   });
 
-  it("returns to 'now' only once the LAST request has settled", async () => {
+  it("returns to 'next' only once the LAST request has settled", async () => {
     // Hostile half 2 — the converse. A count that only ever grows satisfies case 1
     // and pins the session at 'later' for the rest of its life.
     const { client, permissions } = pendingClient();
@@ -216,7 +216,7 @@ describe("steering priority while user input is pending (R1.1)", () => {
     permissions[1].resolve({ outcome: { outcome: "cancelled" } });
     await Promise.all([first, second]);
 
-    expect(await steeredPriority(agent, captured)).toBe("now");
+    expect(await steeredPriority(agent, captured)).toBe("next");
     await turn;
   });
 
@@ -243,7 +243,7 @@ describe("steering priority while user input is pending (R1.1)", () => {
     permissions[0].reject(new Error("the client dismissed the dialog"));
     await asked;
 
-    expect(await steeredPriority(agent, captured)).toBe("now");
+    expect(await steeredPriority(agent, captured)).toBe("next");
     await turn;
   });
 
@@ -299,7 +299,7 @@ describe("steering priority while user input is pending (R1.1)", () => {
     await turn;
   });
 
-  it("delivers at 'now' when nothing is awaiting the user", async () => {
+  it("delivers at 'next' when nothing is awaiting the user", async () => {
     const { client } = pendingClient();
     const agent = new ClaudeAcpAgent(client, {
       log: () => {},
@@ -314,7 +314,7 @@ describe("steering priority while user input is pending (R1.1)", () => {
     });
     await waitFor(() => !!agent.sessions[SID]?.activeTurn, "the turn to go active");
 
-    expect(await steeredPriority(agent, captured)).toBe("now");
+    expect(await steeredPriority(agent, captured)).toBe("next");
     await turn;
   });
 });
