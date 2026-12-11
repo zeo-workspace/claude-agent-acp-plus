@@ -441,6 +441,16 @@ const STEER_METHOD = "_session/steering";
  *  awaiting user input (see `Session.pendingUserInputCount`). */
 const STEER_PRIORITY_NOW = "now" as const;
 const STEER_PRIORITY_LATER = "later" as const;
+/** The default for a steer since upstream #1809 (parity round 27, item 251):
+ *  Claude Code takes the message in at the next tool boundary of the running
+ *  cycle, with the tool results, or runs it right after that cycle when no
+ *  tool call follows. Unlike {@link STEER_PRIORITY_NOW} it neither aborts the
+ *  generation mid-sentence nor moves a foreground Bash, Agent or MCP call to
+ *  the background (Claude then reads "Command was moved to the background"
+ *  instead of the output). The cost: a steer can wait behind a long tool call;
+ *  `session/cancel` still stops Claude at once. `now` is kept for the goal
+ *  control, whose `/goal` must not wait behind a goal's Stop-hook loop. */
+const STEER_PRIORITY_NEXT = "next" as const;
 
 /** Request-level steering options. `promptRequired` is opt-in so existing Hosts
  *  keep the established idle fallback behavior. */
@@ -795,7 +805,11 @@ type Turn = {
   deferredSettle?: PromptResponse;
   /** Uuids of `steer()`-injected messages the SDK has not replayed back yet.
    *
-   *  A steer is normally delivered at {@link STEER_PRIORITY_NOW}. Up to CLI
+   *  A steer is normally delivered at {@link STEER_PRIORITY_NEXT} since
+   *  upstream #1809: joined at a tool boundary (ONE result stamped with both
+   *  uuids) or run as a SECOND cycle after the running cycle's result — the
+   *  same two shapes this lane already settles. The goal control still uses
+   *  {@link STEER_PRIORITY_NOW}. Up to CLI
    *  2.1.285 that ABORTED the running cycle: it emitted its own human-origin
    *  `result` — indistinguishable from a turn's terminal one — and the steered
    *  message ran as a SECOND cycle (CLI 2.1.220). Since SDK 0.3.286 (CLI
@@ -3103,11 +3117,16 @@ export class ClaudeAcpAgent {
   async goal(params: GoalRequest): Promise<GoalControlResponse> {
     const command = params.action === "set" ? `/goal ${params.objective}` : "/goal clear";
     const prompt = [{ type: "text" as const, text: command }];
-    const steering = await this.steer({
-      sessionId: params.sessionId,
-      prompt,
-      _meta: { steering: { idleBehavior: "promptRequired" } },
-    });
+    // At `now`: while a goal keeps the turn going, a `/goal` at the default
+    // `next` could wait behind its Stop-hook workflow (upstream #1809).
+    const steering = await this.steer(
+      {
+        sessionId: params.sessionId,
+        prompt,
+        _meta: { steering: { idleBehavior: "promptRequired" } },
+      },
+      { interrupt: true },
+    );
     if (steering.outcome === "promptRequired") {
       await this.prompt({ sessionId: params.sessionId, prompt });
     }
@@ -3657,9 +3676,10 @@ export class ClaudeAcpAgent {
    *  into the in-flight turn. The injected message's echo carries a uuid that
    *  matches no queued turn, so the consumer drops it as an unrelated replay
    *  without promoting/settling anything. It is normally delivered at {@link
+   *  STEER_PRIORITY_NEXT} (a tool boundary of the running cycle, or a cycle of
+   *  its own right after it); `interrupt` (the goal control) uses {@link
    *  STEER_PRIORITY_NOW}, which since SDK 0.3.286 joins the running turn
-   *  (running shells, agents and MCP calls move to the background) rather than
-   *  stopping it. While a permission or elicitation is awaiting user input it uses
+   *  (running shells, agents and MCP calls move to the background). While a permission or elicitation is awaiting user input it uses
    *  {@link STEER_PRIORITY_LATER} instead, because interrupting that SDK
    *  callback cancels the ACP request and can strand the prompt (IJAI-1191).
    *  The steered message's own output streams via `session/update`, not this
@@ -3837,7 +3857,7 @@ export class ClaudeAcpAgent {
     }
   }
 
-  async steer(params: SteerRequest): Promise<SteerResponse> {
+  async steer(params: SteerRequest, options: { interrupt?: boolean } = {}): Promise<SteerResponse> {
     const sessionId = params.sessionId;
     const session = this.sessions[sessionId];
     if (!session) {
@@ -3884,7 +3904,11 @@ export class ClaudeAcpAgent {
     // elicitation card open must not pre-empt it — the interrupt cancels that
     // ACP request — so it waits for the LAST such request to settle instead.
     userMessage.priority =
-      (session.pendingUserInputCount ?? 0) > 0 ? STEER_PRIORITY_LATER : STEER_PRIORITY_NOW;
+      (session.pendingUserInputCount ?? 0) > 0
+        ? STEER_PRIORITY_LATER
+        : options.interrupt
+          ? STEER_PRIORITY_NOW
+          : STEER_PRIORITY_NEXT;
     // Mark before the push and in the same synchronous section as the in-flight
     // check: the interrupt can have the CLI finalizing the aborted cycle by the
     // time the consumer next runs, and an unmarked result would settle the turn
