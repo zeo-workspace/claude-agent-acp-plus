@@ -56,6 +56,7 @@ import {
   McpOverAcpCaller,
 } from "@agentclientprotocol/sdk/unstable";
 import { AUTO_MODE_ASKS, isFailedResult } from "./result-failure.js";
+import { readSkippedSettings, rejectSkippedSettings } from "./skipped-settings.js";
 import {
   AgentInfo,
   CanUseTool,
@@ -10497,6 +10498,22 @@ export class ClaudeAcpAgent {
       // Upstream #1508: the CLI's own reason (bad proxy URL, wrong org sign-in, …) as an ACP
       // error, instead of "Claude Code process exited with code 1".
       throw startupFailureError(error) ?? error;
+    }
+
+    // Upstream #1719: a settings file Claude Code skipped as invalid takes its
+    // permission rules, sandbox and hooks with it, so the session does not
+    // start. Inline, not in the background like the ultracode read: CLI 2.1.341
+    // answers get_settings right after initialization (parity round 27).
+    const skippedSettings = await readSkippedSettings(q, (error) =>
+      this.logger.error(`get_settings failed at session start: ${error}`),
+    );
+    if (skippedSettings.length > 0) {
+      try {
+        q.close();
+      } catch (closeError) {
+        this.logger.error(`Failed to close a query with skipped settings: ${closeError}`);
+      }
+      rejectSkippedSettings(skippedSettings);
     }
 
     if (

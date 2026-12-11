@@ -201,8 +201,11 @@ export interface UltracodeReadback {
  * keeps the heuristic. Never rejects.
  *
  * **Call it in the background, never inline.** Control requests are
- * serialized and queue ahead of interrupt and close (upstream #1216), and on a
- * fresh session the CLI does not service them until the first turn.
+ * serialized and queue ahead of interrupt and close (upstream #1216). The
+ * claim that a fresh session's CLI does not service them until the first
+ * turn no longer holds on CLI 2.1.341, which answers right after
+ * initialization (parity round 27, measured; `skipped-settings.ts` reads
+ * inline for that reason).
  */
 export async function readUltracodeState(
   query: unknown,
