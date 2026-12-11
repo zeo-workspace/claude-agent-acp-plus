@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.42.3](https://github.com/zeo-workspace/claude-agent-acp-plus/compare/v0.42.2...v0.42.3) (2026-12-11)
+
+
+### Bug Fixes
+
+* an unchecked auto-mode action neither fails the turn nor is refused silently ([#1784](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/1784), [#1814](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/1814)) ([4dc866a](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/4dc866a69ba30a5518f19bcd944e4e83f2b9ec08))
+* ANTHROPIC_MODEL from settings env, and scoped skill names stay scoped ([#1767](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/1767), [#1776](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/1776)) ([becfc4d](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/becfc4d3c088ed520b9db54fe2aac0e09f32a42b))
+* follow the permission mode that Claude Code reports ([#1740](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/1740)) ([2976220](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/29762207a41fd617998bd1fc38a61e75ce54be6f))
+* hide the Claude Code commands that do nothing over ACP, keep users' own ([#1786](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/1786)) ([1cfd253](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/1cfd2532f6683451b630f325fbbad70c8382e2ea))
+* keep the ReportFindings list and fenced Bash output intact ([#1774](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/1774), [#1801](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/1801)) ([d996d03](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/d996d03baeb149f6807e2c8e2ea3c59d608d516f))
+* MCP servers and settings over stdin for a CLAUDE_CODE_EXECUTABLE CLI too ([#1741](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/1741)); minimatch ^11.0.10 ([1a923c5](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/1a923c58af60bb968f173f0b1968d9b4699847d4))
+* refuse to start a session when Claude Code skipped an invalid settings file ([#1719](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/1719)) ([76ec227](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/76ec2275e5be6832b23d679b309182f0653a933c))
+* steer at the next tool boundary instead of interrupting ([#1809](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/1809)) ([431f89a](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/431f89aba29a2701770de6ef566c20fd1fbf6d4e))
+* the plan continuation is the adapter's text, not a person's ([#1785](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/1785)) ([8a3ac2b](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/8a3ac2bb02b5d385e45db2985037a0c233f625a6))
+
 ## [0.42.2](https://github.com/zeo-workspace/claude-agent-acp-plus/compare/v0.42.1...v0.42.2) (2026-12-10)
 
 
