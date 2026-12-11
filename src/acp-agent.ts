@@ -12165,26 +12165,40 @@ export function withDistinctModelNames<T extends { modelId: string; name: string
   );
 }
 
-function getAvailableSlashCommands(
+/** Claude Code's own commands that do nothing over ACP. Hidden only on rows the CLI marks
+ *  `builtin`, so a user's skill or command with the same name stays listed (upstream #1786,
+ *  parity round 27, item 255). `fast` is safe to hide: plus's Fast mode is the `fast` config
+ *  option driven by `fast_mode_state`, never the `/fast` command. */
+const HIDDEN_BUILT_IN_COMMANDS: ReadonlySet<string> = new Set([
+  "clear",
+  "agents",
+  "__remote-workflow",
+  "workflow-launch-exec",
+  "heapdump",
+  "extra-usage",
+  "design-consent",
+  "design-revoke",
+  "auto-mode-setup",
+  "fast",
+  "color",
+  "doctor",
+  "focus",
+  "reload-plugins",
+]);
+
+export function getAvailableSlashCommands(
   commands: SlashCommand[],
   // Names the CLI tagged terminal-bound on `system`/init (their UX lives in
   // the CLI's own terminal, which ACP clients aren't) — filtered alongside
   // the static list. Raw CLI names, matched before the MCP rename.
   terminalCommands?: readonly string[],
 ): AvailableCommand[] {
-  const UNSUPPORTED_COMMANDS = [
-    "clear",
-    "cost",
-    "keybindings-help",
-    "login",
-    "logout",
-    "output-style:new",
-    "release-notes",
-    "todos",
-  ];
-
   const advertised: AvailableCommand[] = commands
-    .filter((command) => !terminalCommands?.includes(command.name))
+    .filter(
+      (command) =>
+        !terminalCommands?.includes(command.name) &&
+        !(command.builtin && HIDDEN_BUILT_IN_COMMANDS.has(command.name)),
+    )
     .map((command) => {
       const input = command.argumentHint
         ? {
@@ -12202,8 +12216,7 @@ function getAvailableSlashCommands(
         description: command.description || "",
         input,
       };
-    })
-    .filter((command: AvailableCommand) => !UNSUPPORTED_COMMANDS.includes(command.name));
+    });
 
   // `/rewind` is handled fully locally by the adapter (story 006, R3.1), so it
   // is absent from the SDK command list; advertise it here with an input hint.
