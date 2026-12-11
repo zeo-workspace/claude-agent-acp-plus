@@ -12617,6 +12617,8 @@ describe("deferred settlement for live background subagents (issues #864/#866)",
       expect(JSON.stringify(continuation)).toContain(
         "Implement the following plan:\\n\\nImplement it",
       );
+      // The adapter's own text carries no human origin (#1785).
+      expect(JSON.stringify(continuation)).not.toContain('"origin"');
       // Settled by the continuation's own result, not the pre-restart hold.
       expect(response.stopReason).toBe("max_tokens");
       expect(updates).toContainEqual(
@@ -15096,6 +15098,8 @@ describe("turn steering (_session/steering)", () => {
     expect(JSON.stringify(continuation)).toContain(
       "Implement the following plan:\\n\\nImplement it",
     );
+    // The adapter's own text carries no human origin (#1785).
+    expect(JSON.stringify(continuation)).not.toContain('"origin"');
     expect(updates).toContainEqual(
       expect.objectContaining({
         update: expect.objectContaining({
