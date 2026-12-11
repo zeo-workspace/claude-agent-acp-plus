@@ -55,6 +55,7 @@ import {
   StopReason,
   McpOverAcpCaller,
 } from "@agentclientprotocol/sdk/unstable";
+import { AUTO_MODE_ASKS, isFailedResult } from "./result-failure.js";
 import {
   AgentInfo,
   CanUseTool,
@@ -6145,7 +6146,7 @@ export class ClaudeAcpAgent {
                   const pendingGoalUpdate = session.pendingGoalUpdate;
                   session.pendingGoalUpdate = undefined;
                   const goalCommandFailed =
-                    message.is_error ||
+                    isFailedResult(message) ||
                     message.stop_reason === "refusal" ||
                     ("result" in message &&
                       message.is_error &&
@@ -6464,7 +6465,7 @@ export class ClaudeAcpAgent {
               // steered command's outcome: keep it on the steer lane and let
               // the cycle after the pending echo decide the turn.
               if (
-                message.is_error &&
+                isFailedResult(message) &&
                 isSteering(session.activeTurn) &&
                 session.activeTurn.steeredEchoes.size > 0
               ) {
@@ -6472,7 +6473,7 @@ export class ClaudeAcpAgent {
                 break;
               }
 
-              if (!message.is_error && lastAssistantModel !== null) {
+              if (!isFailedResult(message) && lastAssistantModel !== null) {
                 const activeTurnId = session.activeTurn?.promptUuid;
                 await sessionFailures.clear(
                   (failure) =>
@@ -6495,7 +6496,7 @@ export class ClaudeAcpAgent {
                     stopReason = "max_tokens";
                     break;
                   }
-                  if (message.is_error) {
+                  if (isFailedResult(message)) {
                     await failActiveWithSessionFailure(
                       providerFailureCategory(lastAssistantError, lastAssistantWasUsageLimit),
                       internalErrorForClient(
@@ -10290,6 +10291,8 @@ export class ClaudeAcpAgent {
       // MCP servers and settings over stdin, not on the CLI's argv (#1647, #1669). Before the user
       // spread, so a client's own `mcpServersDelivery`/`settingsDelivery` wins.
       ...cliDelivery(userProvidedOptions?.extraArgs),
+      // Before `userProvidedOptions`, so a client's `false` wins (#1814).
+      ...AUTO_MODE_ASKS,
       ...userProvidedOptions,
       ...(settings && { settings }),
       env,
