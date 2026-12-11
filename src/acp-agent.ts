@@ -12048,15 +12048,18 @@ async function getAvailableModels(
   let resumedLiveRead = false;
 
   // Model priority (highest to lowest):
-  // 1. ANTHROPIC_MODEL environment variable
+  // 1. ANTHROPIC_MODEL: the settings `env` block wins over the launch environment, and an
+  //    empty value there falls through to settings.model (upstream #1767)
   // 2. settings.model (user configuration)
   // 3. the resumed session's live model (resumed sessions only)
   // 4. models[0] (default first model)
-  if (process.env.ANTHROPIC_MODEL) {
-    const match = resolveModelPreference(models, process.env.ANTHROPIC_MODEL);
+  const rawEnvModel = settings.env?.ANTHROPIC_MODEL ?? process.env.ANTHROPIC_MODEL;
+  const envModel = typeof rawEnvModel === "string" && rawEnvModel.trim() ? rawEnvModel : undefined;
+  if (envModel) {
+    const match = resolveModelPreference(models, envModel);
     if (match) {
       currentModel = match;
-      resolvedFromInput = process.env.ANTHROPIC_MODEL;
+      resolvedFromInput = envModel;
     }
   } else if (typeof settings.model === "string") {
     const match = resolveSettingsModel(models, settings.model, logger);
@@ -12502,9 +12505,12 @@ function resolveSkillPath(skillName: string, cwd?: string): string | undefined {
     // A `<prefix>:<name>` skill is either directory-scoped or a plugin's; both spellings look identical.
     addCandidates(path.join(cwd, scope));
     candidates.push(path.join(cwd, ".claude/plugins", scope, "skills", name, "SKILL.md"));
+  } else {
+    // Upstream #1776 (issue #1475): a scoped name only lives in a scoped container; falling
+    // through here resolved `plugin:foo` to an unrelated unscoped `foo` skill.
+    addCandidates(cwd);
+    addCandidates(os.homedir());
   }
-  addCandidates(cwd);
-  addCandidates(os.homedir());
   return candidates.find((candidate) => existsSync(candidate));
 }
 

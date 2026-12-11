@@ -3654,6 +3654,12 @@ describe("Skill tool rendering", () => {
       expect(skillMeta("apps/web:deploy", root).skillPath).toBe(file);
     });
 
+    it("does not resolve a scoped name to an unscoped skill with the same trailing name (#1776)", () => {
+      const file = writeSkill(".claude/skills/zz-parity27-foo");
+      expect(skillMeta("plugin:zz-parity27-foo", root).skillPath).toBeUndefined();
+      expect(skillMeta("zz-parity27-foo", root).skillPath).toBe(file);
+    });
+
     it("resolves a plugin skill spelled plugin:name", () => {
       const file = writeSkill(".claude/plugins/reviewer/skills/audit");
       expect(skillMeta("reviewer:audit", root).skillPath).toBe(file);
