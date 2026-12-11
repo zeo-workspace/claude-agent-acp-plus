@@ -5157,6 +5157,14 @@ export class ClaudeAcpAgent {
           case "system":
             switch (message.subtype) {
               case "init":
+                // The mode at the start of the turn (upstream #1740, see `modeReported`).
+                if (message.permissionMode) {
+                  await this.sessionModes.modeReported(
+                    params.sessionId,
+                    session,
+                    message.permissionMode,
+                  );
+                }
                 // Latch the lifecycle capability so cancel() routes orphan
                 // accounting through `orphanCommands` (per-uuid, exact)
                 // instead of the coalescing-blind count. Never unlatch: init
@@ -5218,6 +5226,14 @@ export class ClaudeAcpAgent {
                 );
                 break;
               case "status": {
+                // The mode after a change (upstream #1740, see `modeReported`).
+                if (message.permissionMode) {
+                  await this.sessionModes.modeReported(
+                    params.sessionId,
+                    session,
+                    message.permissionMode,
+                  );
+                }
                 // Compaction is reported as ONE tool lifecycle rather than the
                 // assistant-text banners this branch used to emit (R2.1). The
                 // banners needed a boolean in-progress guard because the SDK
@@ -10354,9 +10370,11 @@ export class ClaudeAcpAgent {
           {
             hooks: [
               createPostToolUseHook({
+                // Claude Code reports the mode in a `status` frame too: the
+                // first of the two is recorded (upstream #1740).
                 onEnterPlanMode: async () => {
-                  await this.sessionModes.publishCurrent(sessionId, "plan");
-                  await this.updateConfigOption(sessionId, MODE_CONFIG_ID, "plan");
+                  const entered = this.sessions[sessionId];
+                  if (entered) await this.sessionModes.modeReported(sessionId, entered, "plan");
                 },
               }),
             ],
