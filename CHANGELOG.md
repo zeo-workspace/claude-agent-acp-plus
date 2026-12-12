@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.42.4](https://github.com/zeo-workspace/claude-agent-acp-plus/compare/v0.42.3...v0.42.4) (2026-12-12)
+
+
+### Bug Fixes
+
+* copy the transcript when session/fork has no cut point ([30b0294](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/30b0294a44800291e80fc344860d633ea2c1df02))
+* copy the transcript when session/fork has no cut point ([0df9140](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/0df914096016de16d7c058695c662da425928912))
+
 ## [0.42.3](https://github.com/zeo-workspace/claude-agent-acp-plus/compare/v0.42.2...v0.42.3) (2026-12-11)
 
 
