@@ -109,21 +109,59 @@ export const FORK_AT_META_KEY = "_claude/forkAt";
 /** How `unstable_forkSession` starts the forked query. */
 export type ForkPlan = { resume: string; forkSession: boolean };
 
+/** What `planFork` needs: the transcript reads and copies of a cut, plus a whole copy. */
+export type ForkDeps = Pick<
+  RewindDepsV2,
+  "readTranscript" | "messageIdToUuid" | "forkTranscript"
+> & {
+  /** Copy the whole transcript to its newest leaf; resolves the new id. */
+  forkWholeTranscript: () => Promise<string>;
+};
+
 /**
- * Fork from a turn (§6.33). Without a cut point, or with one at the last turn,
- * the fork is the full copy it has always been: resume the parent with
- * `forkSession`. With an earlier cut, the kept part is copied into a new
- * transcript first and the fork resumes that copy as it is.
+ * The SDK's `forkSession` throws `Session <id> not found` for a session with no
+ * transcript, and `Invalid sessionId: <id>` for an id that is not a UUID (the
+ * same two messages upstream's fork-session.ts maps to session-not-found).
+ */
+function isUnknownTranscript(error: unknown, sessionId: string): boolean {
+  if (!(error instanceof Error)) return false;
+  return (
+    error.message === `Session ${sessionId} not found` ||
+    error.message === `Invalid sessionId: ${sessionId}`
+  );
+}
+
+/**
+ * Fork from a turn (§6.33). Every fork is copied into its own transcript at
+ * fork time, as upstream's fork-session.ts does (#1658), so a `session/load`
+ * of the fork replays the copied turns at once. Without a cut point, or with
+ * one at the last turn, the copy is the whole session; with an earlier cut it
+ * ends at that turn. Either way the fork resumes the copy as it is.
+ *
+ * Resuming the parent with `forkSession` instead, as this did until 0.42.3,
+ * writes nothing until the fork's first prompt: a load of the fork before that
+ * replayed nothing (Zed showed an empty thread), and with another
+ * `mcpServers` set it answered as a fresh session. That deferred plan is kept
+ * only for a parent that has no transcript yet, where there is nothing to copy.
  */
 export async function planFork(
-  deps: Pick<RewindDepsV2, "readTranscript" | "messageIdToUuid" | "forkTranscript">,
+  deps: ForkDeps,
   parentSessionId: string,
   at: CutAt | undefined,
 ): Promise<ForkPlan> {
-  const fullCopy = { resume: parentSessionId, forkSession: true };
-  if (at === undefined) return fullCopy;
+  const wholeCopy = async (): Promise<ForkPlan> => {
+    try {
+      return { resume: await deps.forkWholeTranscript(), forkSession: false };
+    } catch (error) {
+      if (isUnknownTranscript(error, parentSessionId)) {
+        return { resume: parentSessionId, forkSession: true };
+      }
+      throw error;
+    }
+  };
+  if (at === undefined) return wholeCopy();
   const cut = resolveTurnCut(await deps.readTranscript(), at, deps.messageIdToUuid);
-  if (cut.kind === "nothing_to_cut") return fullCopy;
+  if (cut.kind === "nothing_to_cut") return wholeCopy();
   if (cut.kind === "not_found") {
     throw RequestError.invalidParams(
       undefined,

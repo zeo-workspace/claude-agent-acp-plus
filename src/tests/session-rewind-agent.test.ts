@@ -112,7 +112,7 @@ describe("session/fork with a cut point", () => {
     });
   });
 
-  it("keeps the full-copy fork without a cut point", async () => {
+  it("copies the whole transcript at fork time without a cut point", async () => {
     const agent = createAgent();
     const createSession = vi
       .spyOn(agent as any, "createSession")
@@ -120,10 +120,11 @@ describe("session/fork with a cut point", () => {
 
     await agent.unstable_forkSession({ sessionId: "s1", cwd: "/test", mcpServers: [] });
 
-    expect(sdk.forkSession).not.toHaveBeenCalled();
+    // The whole copy: no `upToMessageId`, so the SDK copies to the newest leaf.
+    expect(sdk.forkSession).toHaveBeenCalledWith("s1");
     expect(createSession).toHaveBeenCalledWith(expect.anything(), {
-      resume: "s1",
-      forkSession: true,
+      resume: "forked-session",
+      forkSession: false,
     });
   });
 

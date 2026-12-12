@@ -2672,7 +2672,8 @@ export class ClaudeAcpAgent {
     }
     if (this.providerUpdate) await this.providerUpdate;
     // A cut point under `_meta["_claude/forkAt"]` forks from that turn (§6.33);
-    // without one the fork copies the whole session, as before.
+    // without one the fork copies the whole session. Both copy the transcript
+    // now, before the fork's query starts (see planFork).
     const rawCut = params._meta?.[FORK_AT_META_KEY];
     const plan = await planFork(
       this.sessionCutDeps(params.sessionId),
@@ -3415,6 +3416,7 @@ export class ClaudeAcpAgent {
       messageIdToUuid: this.sessions[sessionId]?.messageIdToUuid ?? new Map<string, string>(),
       forkTranscript: async (upToUuid: string) =>
         (await sdkForkSession(sessionId, { upToMessageId: upToUuid })).sessionId,
+      forkWholeTranscript: async () => (await sdkForkSession(sessionId)).sessionId,
     };
   }
 
