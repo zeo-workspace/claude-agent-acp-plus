@@ -4,9 +4,12 @@ import {
   planFork,
   REWIND_METHOD,
   rewindSession,
+  type ForkDeps as PlanForkDeps,
   type RewindDepsV2,
 } from "../session-rewind.js";
 import type { TranscriptRow } from "../turn-cut.js";
+
+type ForkDeps = RewindDepsV2 & Pick<PlanForkDeps, "forkWholeTranscript">;
 
 function row(type: "user" | "assistant", uuid: string, text: string): TranscriptRow {
   return {
@@ -24,12 +27,13 @@ const transcript = [
   row("assistant", "a2", "two"),
 ];
 
-function deps(overrides: Partial<RewindDepsV2> = {}): RewindDepsV2 {
+function deps(overrides: Partial<ForkDeps> = {}): ForkDeps {
   return {
     readTranscript: vi.fn(async () => transcript),
     messageIdToUuid: new Map(),
     rewindFiles: vi.fn(async () => ({ canRewind: true, filesChanged: ["a.ts"] })),
     forkTranscript: vi.fn(async () => "forked-session"),
+    forkWholeTranscript: vi.fn(async () => "forked-whole"),
     ...overrides,
   };
 }
@@ -118,10 +122,31 @@ describe("parseRewindRequest", () => {
 });
 
 describe("planFork", () => {
-  it("copies the whole session when no cut point is given", async () => {
+  // A plan of `{ resume: parent, forkSession: true }` writes nothing until the
+  // fork's first prompt, so a `session/load` of the fork replayed nothing and
+  // Zed showed an empty thread (measured 2026-12-12 against Plus 0.42.3).
+  it("copies the whole transcript at fork time when no cut point is given", async () => {
     const d = deps();
-    expect(await planFork(d, "parent", undefined)).toEqual({ resume: "parent", forkSession: true });
+    expect(await planFork(d, "parent", undefined)).toEqual({
+      resume: "forked-whole",
+      forkSession: false,
+    });
+    expect(d.forkWholeTranscript).toHaveBeenCalledTimes(1);
     expect(d.forkTranscript).not.toHaveBeenCalled();
+  });
+
+  it("keeps the deferred fork when the parent has no transcript yet", async () => {
+    const d = deps({
+      forkWholeTranscript: vi.fn(async () => Promise.reject(new Error("Session parent not found"))),
+    });
+    expect(await planFork(d, "parent", undefined)).toEqual({ resume: "parent", forkSession: true });
+  });
+
+  it("does not hide any other copy failure", async () => {
+    const d = deps({
+      forkWholeTranscript: vi.fn(async () => Promise.reject(new Error("disk full"))),
+    });
+    await expect(planFork(d, "parent", undefined)).rejects.toThrow("disk full");
   });
 
   it("resumes a transcript copied up to the cut", async () => {
@@ -133,11 +158,11 @@ describe("planFork", () => {
     expect(d.forkTranscript).toHaveBeenCalledWith("a1");
   });
 
-  it("copies the whole session when the cut is at the last turn", async () => {
+  it("copies the whole transcript when the cut is at the last turn", async () => {
     const d = deps();
     expect(await planFork(d, "parent", { turn: 2 })).toEqual({
-      resume: "parent",
-      forkSession: true,
+      resume: "forked-whole",
+      forkSession: false,
     });
     expect(d.forkTranscript).not.toHaveBeenCalled();
   });
