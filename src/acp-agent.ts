@@ -296,6 +296,13 @@ import { ChildSessionRouter, childStopReasonOf } from "./child-sessions.js";
 import { readSubagentLaunches, type SubagentLaunchRecord } from "./child-session-history.js";
 import { findTranscript } from "./transcript-path.js";
 import { parseToolResultMeta } from "./tool-result-meta.js";
+import {
+  HookActivity,
+  hookFailureNotice,
+  isHookFailure,
+  preToolUseBlock,
+  stampHookBlock,
+} from "./hook-activity.js";
 import { progressToolCallId } from "./tool-progress-target.js";
 import { RETRACTED_TOOL_CALL_TEXT, RetractedToolCalls } from "./retracted-tool-calls.js";
 import { AccountUsageTracker } from "./account-usage.js";
@@ -1357,6 +1364,9 @@ export type Session = {
    *  them (R1.9). Absent only on hand-built test sessions. */
   taskFeed?: TaskFeed;
   taskFeedPublisher?: TaskFeedPublisher;
+  /** zeo#1: hook blocks waiting for their tool card and failures already
+   *  noticed (`hook-activity.ts`). Created on the first hook response. */
+  hookActivity?: HookActivity;
   /** Story 041: publishes running shells' tails into `taskFeed`. Lives and
    *  dies with the feed — `retireTaskFeed` disposes it, a query recreate keeps
    *  it. Absent only on hand-built test sessions. */
@@ -5737,9 +5747,36 @@ export class ClaudeAcpAgent {
                 }
                 break;
               }
+              case "hook_response": {
+                // zeo#1: emitted because the query sets `includeHookEvents`.
+                // A PreToolUse refusal is remembered for the card it fails; a
+                // failure becomes one warning notice per distinct error. The
+                // log carries names and codes only: a hook's stdout/stderr may
+                // hold anything the user's script printed.
+                this.logger.log(
+                  `[hook/response] event=${message.hook_event} name=${JSON.stringify(message.hook_name)} outcome=${message.outcome} exit=${message.exit_code ?? "none"}`,
+                );
+                const activity = (session.hookActivity ??= new HookActivity());
+                const block = preToolUseBlock(message);
+                if (block) activity.recordBlock(block);
+                if (isHookFailure(message) && activity.firstFailure(message)) {
+                  const notice = hookFailureNotice(message);
+                  await sendUpdate({
+                    sessionId: params.sessionId,
+                    update: noticeOrTranscriptUpdate(notice, supportsNotices, undefined, {
+                      claudeCode: {
+                        kind: "hook",
+                        hookName: message.hook_name,
+                        hookEvent: message.hook_event,
+                        ...(message.exit_code !== undefined ? { exitCode: message.exit_code } : {}),
+                      },
+                    }),
+                  });
+                }
+                break;
+              }
               case "hook_started":
               case "hook_progress":
-              case "hook_response":
               case "files_persisted":
                 break;
               case "task_progress":
@@ -7324,6 +7361,8 @@ export class ClaudeAcpAgent {
               ) {
                 continue;
               }
+              // zeo#1: a card a PreToolUse hook refused says so.
+              stampHookBlock(notification.update, session.hookActivity);
               // sendUpdate records delivery. Subagent text/thinking is
               // filtered out of `content` above; blocks that do pass through
               // (e.g. a subagent image) carry the stamped parentToolUseId
@@ -10336,6 +10375,10 @@ export class ClaudeAcpAgent {
       ...cliDelivery(userProvidedOptions?.extraArgs),
       // Before `userProvidedOptions`, so a client's `false` wins (#1814).
       ...AUTO_MODE_ASKS,
+      // zeo#1: hook_response messages, so a failed hook can be told to the user
+      // and a refused card can name its hook (`hook-activity.ts`). Before the
+      // user spread, so a client's explicit `false` wins.
+      includeHookEvents: true,
       ...userProvidedOptions,
       ...(settings && { settings }),
       env,

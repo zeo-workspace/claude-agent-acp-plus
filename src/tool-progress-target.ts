@@ -20,8 +20,8 @@
  *   elapsed time is the hook's. For a PreToolUse or PostToolUse hook its
  *   `parent_tool_use_id` is the tool call, which is not running then: sent on,
  *   it would mark the call `in_progress`, name it `PreToolUse` and restart its
- *   elapsed time. Hooks have no ACP surface, as `hook_started`/`hook_response`
- *   already show by being ignored.
+ *   elapsed time. A hook's own surface is its response (`hook-activity.ts`):
+ *   a notice when it fails, a mark on the card it refused — never a beat.
  */
 export function progressToolCallId(
   beat: { tool_use_id: string; parent_tool_use_id: string | null },
