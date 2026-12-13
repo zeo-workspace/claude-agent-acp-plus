@@ -203,6 +203,16 @@ import {
 } from "./session-rewind.js";
 import { parseCutAt, type TranscriptRow } from "./turn-cut.js";
 import {
+  HOOKS_LISTING_CAPABILITY_KEY,
+  HOOKS_LISTING_CAPABILITY_VERSION,
+  HOOKS_LISTING_METHOD,
+  fetchHooksListing,
+  parseHooksListingRequest,
+  type HooksListingQuery,
+  type HooksListingReport,
+  type HooksListingRequest,
+} from "./hooks-listing.js";
+import {
   CONTEXT_USAGE_CAPABILITY_KEY,
   CONTEXT_USAGE_CAPABILITY_VERSION,
   CONTEXT_USAGE_METHOD,
@@ -2602,6 +2612,7 @@ export class ClaudeAcpAgent {
           [BTW_CAPABILITY_KEY]: { version: BTW_CAPABILITY_VERSION },
           [REWIND_CAPABILITY_KEY]: { version: REWIND_CAPABILITY_VERSION },
           [CONTEXT_USAGE_CAPABILITY_KEY]: { version: CONTEXT_USAGE_CAPABILITY_VERSION },
+          [HOOKS_LISTING_CAPABILITY_KEY]: { version: HOOKS_LISTING_CAPABILITY_VERSION },
         },
         promptCapabilities: {
           image: true,
@@ -3415,6 +3426,36 @@ export class ClaudeAcpAgent {
     const busy = Boolean(session.turnQueue?.length || session.activeTurn);
     const report = await fetchContextReport(session.query, busy ? "summary" : "full");
     log(report.status === "ok" ? `ok_${report.detail}` : report.status);
+    return report;
+  }
+
+  /**
+   * `_claude/hooks/listing`: the hooks that apply to this session, as the
+   * CLI's /hooks menu sees them (see hooks-listing.ts), for Zeo's Hooks page.
+   * Read-only; asked when the page opens, never per turn. Like
+   * `_claude/context/usage` it waits out a query being recreated, and an ended
+   * session answers `unavailable`.
+   */
+  async hooksListing(params: HooksListingRequest): Promise<HooksListingReport> {
+    const { sessionId } = params;
+    const log = (outcome: string) =>
+      this.logger.log(
+        `[hooks/listing] method=${HOOKS_LISTING_METHOD} sessionId=${logValue(sessionId)} outcome=${outcome}`,
+      );
+    const session = Object.hasOwn(this.sessions, sessionId) ? this.sessions[sessionId] : undefined;
+    if (!session) {
+      log("error_unknown_session");
+      throw RequestError.invalidParams(undefined, `unknown session ${sessionId}`);
+    }
+    if (session.queryClosed) {
+      log("unavailable_session_ended");
+      return { status: "unavailable", message: SESSION_ENDED_MESSAGE };
+    }
+    if (session.queryRecreateInFlight) {
+      await session.queryRecreateInFlight;
+    }
+    const report = await fetchHooksListing(session.query as unknown as HooksListingQuery);
+    log(report.status);
     return report;
   }
 
@@ -13382,6 +13423,11 @@ export function runAcp(logger?: Logger) {
       CONTEXT_USAGE_METHOD,
       { parse: parseContextUsageRequest },
       (ctx) => agent.contextUsage(ctx.params),
+    )
+    .onRequest<HooksListingRequest, HooksListingReport>(
+      HOOKS_LISTING_METHOD,
+      { parse: parseHooksListingRequest },
+      (ctx) => agent.hooksListing(ctx.params),
     )
     .onRequest<RewindRequest, RewindResult>(REWIND_METHOD, { parse: parseRewindRequest }, (ctx) =>
       agent.rewind(ctx.params),

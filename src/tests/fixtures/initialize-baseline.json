@@ -22,6 +22,9 @@
           },
           "_claude/context": {
             "version": 1
+          },
+          "_claude/hooks": {
+            "version": 1
           }
         },
         "promptCapabilities": {
@@ -90,6 +93,9 @@
             "version": 1
           },
           "_claude/context": {
+            "version": 1
+          },
+          "_claude/hooks": {
             "version": 1
           }
         },
@@ -174,6 +180,9 @@
             "version": 1
           },
           "_claude/context": {
+            "version": 1
+          },
+          "_claude/hooks": {
             "version": 1
           }
         },
@@ -273,6 +282,9 @@
           },
           "_claude/context": {
             "version": 1
+          },
+          "_claude/hooks": {
+            "version": 1
           }
         },
         "promptCapabilities": {
@@ -362,6 +374,9 @@
             "version": 1
           },
           "_claude/context": {
+            "version": 1
+          },
+          "_claude/hooks": {
             "version": 1
           }
         },
@@ -461,6 +476,9 @@
           },
           "_claude/context": {
             "version": 1
+          },
+          "_claude/hooks": {
+            "version": 1
           }
         },
         "promptCapabilities": {
@@ -544,6 +562,9 @@
             "version": 1
           },
           "_claude/context": {
+            "version": 1
+          },
+          "_claude/hooks": {
             "version": 1
           }
         },
