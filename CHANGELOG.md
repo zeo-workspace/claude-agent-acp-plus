@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.43.0](https://github.com/zeo-workspace/claude-agent-acp-plus/compare/v0.42.4...v0.43.0) (2026-12-14)
+
+
+### Features
+
+* _claude/hooks/listing -- the hooks that apply to a session, for Zeo's Hooks page (zeo[#1](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/1)) ([f849517](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/f84951777cf208925f09aba2ec982ec3c23010ca))
+* hook activity in the thread -- a notice when a hook fails, the refused card names its hook (zeo[#1](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/1)) ([fbae411](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/fbae41139ea27e7c056cbd597246f0d1c7c85ac3))
+* hook activity in the thread and _claude/hooks/listing (zeo[#1](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/1)) ([d619c53](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/d619c5386cddc65fa0664ae19bd4b2cbd8d3d90a))
+
 ## [0.42.4](https://github.com/zeo-workspace/claude-agent-acp-plus/compare/v0.42.3...v0.42.4) (2026-12-12)
 
 
