@@ -1,4 +1,5 @@
 import type { RequestPermissionRequest, ToolCallLocation } from "@agentclientprotocol/sdk/unstable";
+import { readExistingTextFile } from "../existing-text.js";
 import { toolInfoFromToolUse } from "../tools.js";
 
 export interface ClaudePermissionPresentationInput {
@@ -61,6 +62,8 @@ export function buildClaudePermissionPresentation(
     { id: value.toolUseID, name: value.toolName, input: value.input },
     value.supportsTerminalOutput ?? false,
     value.cwd,
+    // The person approving a Write over an existing file must see what it deletes.
+    (filePath) => readExistingTextFile(filePath, value.cwd),
   );
   const host =
     value.toolName === "SandboxNetworkAccess" ? compactText(value.input.host) : undefined;
