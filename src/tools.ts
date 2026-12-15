@@ -62,6 +62,7 @@ import {
   BetaWebSearchToolResultBlockParam,
 } from "@anthropic-ai/sdk/resources/beta.mjs";
 import path from "node:path";
+import type { ReadExistingText } from "./existing-text.js";
 
 /**
  * Union of all possible content types that can appear in tool results from the Anthropic SDK.
@@ -205,10 +206,15 @@ function grepOutputMode(input: unknown): string | undefined {
   return undefined;
 }
 
+/** `readExistingText`, when given, supplies a Write's `oldText` from the file it is about
+ *  to replace (see `readExistingTextFile`). Only the consolidated tool_call and the
+ *  permission request pass it: the streamed-input refinement drops `content` anyway, and
+ *  reading the file on every streamed chunk would be wasted I/O. */
 export function toolInfoFromToolUse(
   toolUse: any,
   supportsTerminalOutput: boolean = false,
   cwd?: string,
+  readExistingText?: ReadExistingText,
 ): ToolInfo {
   const name = toolUse.name;
 
@@ -295,7 +301,7 @@ export function toolInfoFromToolUse(
           {
             type: "diff",
             path: filePath,
-            oldText: null,
+            oldText: readExistingText?.(filePath) ?? null,
             newText: input.content,
           },
         ];

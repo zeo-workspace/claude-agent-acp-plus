@@ -287,6 +287,7 @@ import {
   toolUpdateFromDiffToolResponse,
   toolUpdateFromToolResult,
 } from "./tools.js";
+import { readExistingTextFile } from "./existing-text.js";
 import { nodeToWebReadable, nodeToWebWritable, Pushable, unreachable } from "./utils.js";
 import {
   acceptedPlanToolResult,
@@ -12623,7 +12624,9 @@ function toolCallNotification(
       toolCallId: toolUse.id,
       sessionUpdate: "tool_call_update",
       rawInput,
-      ...toolInfoFromToolUse(toolUse, supportsTerminalOutput, cwd),
+      ...toolInfoFromToolUse(toolUse, supportsTerminalOutput, cwd, (filePath) =>
+        readExistingTextFile(filePath, cwd),
+      ),
     };
   }
   return {
@@ -12638,7 +12641,9 @@ function toolCallNotification(
     name: toolUse.name,
     rawInput,
     status: "pending",
-    ...toolInfoFromToolUse(toolUse, supportsTerminalOutput, cwd),
+    ...toolInfoFromToolUse(toolUse, supportsTerminalOutput, cwd, (filePath) =>
+      readExistingTextFile(filePath, cwd),
+    ),
   };
 }
 
