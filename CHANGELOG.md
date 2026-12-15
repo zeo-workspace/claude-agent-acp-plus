@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.43.1](https://github.com/zeo-workspace/claude-agent-acp-plus/compare/v0.43.0...v0.43.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* a Write's preview shows the text it replaces, not a creation diff ([122d47a](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/122d47a2b76d5bbbb89ebb54ad73c3d97caa2019))
+* a Write's preview shows the text it replaces, not a creation diff ([7820cf6](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/7820cf6ea15955164d658c09cd1d67e9cd3aba22))
+
 ## [0.43.0](https://github.com/zeo-workspace/claude-agent-acp-plus/compare/v0.42.4...v0.43.0) (2026-12-14)
 
 
