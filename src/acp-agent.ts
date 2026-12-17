@@ -192,6 +192,7 @@ import {
   type SideQuestionResult,
 } from "./side-question.js";
 import { refuseTypedClear, typedClearCommand } from "./typed-clear.js";
+import { withEffortInEffect } from "./effort-in-effect.js";
 import {
   FORK_AT_META_KEY,
   parseRewindRequest,
@@ -9500,6 +9501,8 @@ export class ClaudeAcpAgent {
           effortFlagSettings(newEffort, session.ultracodeRequested),
         );
       }
+      // Upstream #1816: the rebuild read the level from the settings again.
+      session.configOptions = await withEffortInEffect(session.query, session.configOptions);
 
       // Emit current_mode_update only after session.modes AND
       // session.configOptions have been fully reconciled. This way, a failure
@@ -10978,7 +10981,7 @@ export class ClaudeAcpAgent {
 
     const workflowsDisabled = settingsManager.getSettings().disableWorkflows === true;
     const ultracodeRequested = settingsManager.getSettings().ultracode === true;
-    const configOptions = buildConfigOptions(
+    let configOptions = buildConfigOptions(
       modes,
       models,
       // Catalog-based (see `modelInfos` above), matching the model-switch
@@ -11031,6 +11034,8 @@ export class ClaudeAcpAgent {
     ) {
       await q.applyFlagSettings(effortFlagSettings(initialEffort.currentValue, ultracodeRequested));
     }
+    // Upstream #1816: after the apply, the level Claude Code really runs.
+    configOptions = await withEffortInEffect(q, configOptions);
     // Seed the context window WITHOUT any extra IPC on the session/new path.
     // On session/load, the resumed session's own `getContextUsage` report — a
     // response `getAvailableModels` already awaited to learn the live model

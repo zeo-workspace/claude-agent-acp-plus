@@ -956,6 +956,44 @@ describe("ClaudeAcpAgent settings", () => {
     });
   });
 
+  // Upstream #1816: Claude Code ignores a top-level `effortLevel` of the user settings.
+  it("shows the effort that the CLI runs, not the one of the user settings, also after a model switch", async () => {
+    await fs.promises.writeFile(
+      path.join(tempDir, "settings.json"),
+      JSON.stringify({ effortLevel: "high" }),
+    );
+    const projectDir = path.join(tempDir, "project");
+    await fs.promises.mkdir(projectDir, { recursive: true });
+    const model = (value: string) => ({
+      value,
+      displayName: value,
+      description: "",
+      supportsEffort: true,
+      supportedEffortLevels: ["low", "medium", "high"],
+    });
+    querySpy.mockImplementation(() =>
+      makeMockQuery({
+        initializationResult: async () => ({ models: [model("default"), model("sonnet")] }),
+        applyFlagSettings: async () => {},
+        // Claude Code runs "medium": it does not apply the user's top-level level.
+        getSettings: async () => ({ applied: { effort: "medium" } }),
+      }),
+    );
+    const { ClaudeAcpAgent } = await import("../acp-agent.js");
+    const agent: ClaudeAcpAgentType = new ClaudeAcpAgent(createMockClient());
+    const response = await (agent as any).createSession({ cwd: projectDir, mcpServers: [] });
+    const effort = (options: Array<{ id: string; currentValue?: unknown }>) =>
+      options.find((option) => option.id === "effort")?.currentValue;
+
+    expect(effort(response.configOptions)).toBe("medium");
+    const switched = await agent.setSessionConfigOption({
+      sessionId: response.sessionId,
+      configId: "model",
+      value: "sonnet",
+    });
+    expect(effort(switched.configOptions)).toBe("medium");
+  });
+
   it("resolves model aliases like opus[1m] to the correct model", async () => {
     await fs.promises.writeFile(
       path.join(tempDir, "settings.json"),
