@@ -285,6 +285,8 @@ import {
   unregisterHookCallback,
   TaskState,
   taskStateToPlanEntries,
+  childTaskState,
+  clearTaskState,
   toolInfoFromToolUse,
   toolUpdateFromDiffToolResponse,
   toolUpdateFromToolResult,
@@ -1249,6 +1251,10 @@ export type Session = {
   /** Accumulated task list for the session, keyed by task ID. Task IDs are
    *  per-session, so this state must not be shared across sessions. */
   taskState: TaskState;
+  /** Upstream #1841: the Task* list of each child session (by child id) whose
+   *  subagent runs on this session's stream, linked to `taskState` (see
+   *  `childTaskState`). */
+  childTaskStates?: Map<string, TaskState>;
   /** Caches `tool_use` blocks by id so the matching `tool_result` can recover
    *  the tool name/input when mapping it to a `tool_call_update`. Per-session
    *  (tool_use ids are only unique within a session) and pruned at
@@ -3223,6 +3229,28 @@ export class ClaudeAcpAgent {
         _meta: { goal },
       },
     });
+  }
+
+  /**
+   * Upstream #1841: the Task* list a message of the agent behind
+   * `parentToolUseId` changes -- its child session's own, when it has one,
+   * else the session's.
+   */
+  private taskStateOf(
+    session: Session,
+    sessionId: string,
+    parentToolUseId: string | null | undefined,
+  ): TaskState {
+    const childId = this.childSessions?.childFor(sessionId, parentToolUseId);
+    return childId ? this.childTaskStateFor(session, childId) : session.taskState;
+  }
+
+  /** The Task* list of the child session `childId` of `session` (upstream #1841). */
+  private childTaskStateFor(session: Session, childId: string): TaskState {
+    const states = (session.childTaskStates ??= new Map());
+    let state = states.get(childId);
+    if (!state) states.set(childId, (state = childTaskState(session.taskState)));
+    return state;
   }
 
   private async publishTaskPlan(sessionId: string, taskState: TaskState): Promise<void> {
@@ -7012,7 +7040,7 @@ export class ClaudeAcpAgent {
               {
                 clientCapabilities: this.clientCapabilities,
                 cwd: session.cwd,
-                taskState: session.taskState,
+                taskState: this.taskStateOf(session, params.sessionId, message.parent_tool_use_id),
                 emittedToolCalls: session.emittedToolCalls,
                 messageId: currentStreamMessageId,
                 streamedToolInputs,
@@ -7237,7 +7265,11 @@ export class ClaudeAcpAgent {
                     clientCapabilities: this.clientCapabilities,
                     parentToolUseId: message.parent_tool_use_id,
                     cwd: session.cwd,
-                    taskState: session.taskState,
+                    taskState: this.taskStateOf(
+                      session,
+                      params.sessionId,
+                      message.parent_tool_use_id,
+                    ),
                     messageId: messageIdForGrouping(message),
                   },
                 )) {
@@ -7322,7 +7354,11 @@ export class ClaudeAcpAgent {
                     clientCapabilities: this.clientCapabilities,
                     parentToolUseId: message.parent_tool_use_id,
                     cwd: session.cwd,
-                    taskState: session.taskState,
+                    taskState: this.taskStateOf(
+                      session,
+                      params.sessionId,
+                      message.parent_tool_use_id,
+                    ),
                     messageId: messageIdForGrouping(message),
                   },
                 )) {
@@ -7463,7 +7499,7 @@ export class ClaudeAcpAgent {
                 clientCapabilities: this.clientCapabilities,
                 parentToolUseId: message.parent_tool_use_id,
                 cwd: session.cwd,
-                taskState: session.taskState,
+                taskState: this.taskStateOf(session, params.sessionId, message.parent_tool_use_id),
                 emittedToolCalls: session.emittedToolCalls,
                 messageId: messageIdForGrouping(message),
                 toolUseResult,
@@ -7573,7 +7609,8 @@ export class ClaudeAcpAgent {
             // and task store are independent of the previous transcript.
             // Clear both the in-memory snapshot and the client's visible plan
             // before any follow-up prompt can republish stale tasks.
-            session.taskState.clear();
+            clearTaskState(session.taskState);
+            session.childTaskStates?.clear();
             // A compaction open on the OLD transcript can never terminate on
             // the new one: the uuid its tool call is keyed by belongs to a
             // conversation that no longer exists.
@@ -8456,7 +8493,10 @@ export class ClaudeAcpAgent {
           registerHooks: false,
           clientCapabilities: this.clientCapabilities,
           cwd: this.sessions[parentId]?.cwd,
-          taskState: this.sessions[parentId]?.taskState,
+          // The child's own Task* list, as live (upstream #1841).
+          taskState: this.sessions[parentId]
+            ? this.childTaskStateFor(this.sessions[parentId], record.agentId)
+            : undefined,
           messageId: messageIdForGrouping(message),
           timestamp: transcriptTime(message),
         },
@@ -10678,6 +10718,9 @@ export class ClaudeAcpAgent {
               createTaskHook({
                 taskState,
                 onChange: () => this.publishTaskPlan(sessionId, taskState),
+                // Upstream #1841: a subagent with a child session keeps its tasks there.
+                childSession: (agentId) =>
+                  this.childSessions?.isChild(agentId) ? agentId : undefined,
               }),
             ],
           },
@@ -10689,6 +10732,9 @@ export class ClaudeAcpAgent {
               createTaskHook({
                 taskState,
                 onChange: () => this.publishTaskPlan(sessionId, taskState),
+                // Upstream #1841: a subagent with a child session keeps its tasks there.
+                childSession: (agentId) =>
+                  this.childSessions?.isChild(agentId) ? agentId : undefined,
               }),
             ],
           },
