@@ -124,3 +124,14 @@ EOF
   [ "$status" -eq 1 ]
   [[ "$output" == *"not an exact version"* ]]
 }
+
+@test "prints only the bundle path on stdout, even when npm reports on stdout" {
+  # publish.yml captures stdout as the asset path; npm ci prints its "added N
+  # packages" summary on stdout even at --loglevel=error, which broke v0.44.0's
+  # upload ("no matches found for `added 105 packages …`").
+  printf 'printf "added 3 packages in 1s\\n"\n' >>"$STUB_DIR/npm"
+  cd "$WORK"
+  run bash -c '"$0" 1.2.3 "$1" 2>/dev/null' "$SCRIPT" "$OUT"
+  [ "$status" -eq 0 ]
+  [ "$output" = "$OUT/claude-agent-acp-plus-1.2.3-bundle.tar.gz" ]
+}

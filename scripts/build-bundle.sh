@@ -37,7 +37,9 @@ trap 'rm -rf "$stage"' EXIT
 bash "$here/sdk-pin.sh" >"$stage/sdk-pin.env"
 cp package.json package-lock.json README.md LICENSE "$stage/"
 cp -R dist "$stage/dist"
-(cd "$stage" && npm ci --omit=dev --omit=optional --ignore-scripts --no-audit --no-fund --loglevel=error)
+# npm prints its "added N packages" summary on stdout even at --loglevel=error,
+# and stdout is reserved for the asset path that publish.yml uploads (v0.44.0).
+(cd "$stage" && npm ci --omit=dev --omit=optional --ignore-scripts --no-audit --no-fund --loglevel=error) >&2
 rm "$stage/package-lock.json"
 rm -rf "$stage/node_modules/@anthropic-ai/claude-agent-sdk"
 
