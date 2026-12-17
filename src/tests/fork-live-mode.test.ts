@@ -6,7 +6,7 @@
  * user has since left -- in the cases below, `bypassPermissions` while the
  * session is live in `plan`.
  */
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -14,11 +14,13 @@ import { randomUUID } from "node:crypto";
 import type { AcpClient, ClaudeAcpAgent as ClaudeAcpAgentType } from "../acp-agent.js";
 import { makeMockQuery } from "./helpers.js";
 
-const { querySpy, forkSpy, messagesSpy } = vi.hoisted(() => ({
-  querySpy: vi.fn(),
-  forkSpy: vi.fn(),
-  messagesSpy: vi.fn(),
-}));
+const { querySpy, forkSpy, messagesSpy } = vi.hoisted(() => {
+  // ALLOW_BYPASS is computed when permissions/modes.ts loads: false for root
+  // unless IS_SANDBOX is set. These cases start sessions in bypassPermissions,
+  // so they must not depend on the uid -- act runs the suite as root.
+  vi.stubEnv("IS_SANDBOX", "1");
+  return { querySpy: vi.fn(), forkSpy: vi.fn(), messagesSpy: vi.fn() };
+});
 
 vi.mock("@anthropic-ai/claude-agent-sdk", async () => {
   const actual = await vi.importActual<any>("@anthropic-ai/claude-agent-sdk");
@@ -67,6 +69,10 @@ describe("a fork of a live session starts in its live mode (#1755)", () => {
   beforeAll(async () => {
     await import("../acp-agent.js");
   }, 30_000);
+
+  afterAll(() => {
+    vi.unstubAllEnvs();
+  });
 
   beforeEach(async () => {
     tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "fork-live-mode-"));
