@@ -1606,6 +1606,23 @@ export type SDKMessageFilter = {
  * Extra metadata that can be given when creating a new session.
  */
 /** How `ClaudeAcpAgent.createSession` creates a session. */
+/** The live mode a fork of a session starts in (upstream #1755). */
+type ForkSourceMode = { permissionMode: PermissionMode; prePlanMode?: string };
+
+/**
+ * Upstream #1755: the live permission mode of a session, read before any copy
+ * of its transcript, so a fork starts in it rather than in a mode the copy
+ * records. `session/set_mode` reaches the transcript only with the next prompt,
+ * and a copy cut at an older turn records that turn's mode.
+ */
+function liveForkSourceMode(source: Session | undefined): ForkSourceMode | undefined {
+  if (!source) return undefined;
+  return {
+    permissionMode: source.modes.currentModeId as PermissionMode,
+    prePlanMode: source.prePlanMode,
+  };
+}
+
 type SessionCreationOpts = {
   resume?: string;
   forkSession?: boolean;
@@ -2410,6 +2427,13 @@ export class ClaudeAcpAgent {
   logger: Logger;
   /** `package.json` scripts by directory, shared by every session's task feed. */
   private readonly packageScripts = createPackageScriptReader();
+  /**
+   * Upstream #1755: the live mode of the source of a `_claude/rewind` copy, by
+   * the copy's id, until the client opens it. The copy ends at an older turn,
+   * so the mode it records can be one the user has since left; the copy starts
+   * in the source's mode instead. Consumed by the first open of that id.
+   */
+  private readonly forkSourceModes = new Map<string, ForkSourceMode>();
   private readonly sessionModes: SessionModeManager<Session>;
   gatewayAuthRequest?: GatewayAuthRequest;
   /** Set while ACP overrides the agent's native provider configuration. */
@@ -2696,6 +2720,10 @@ export class ClaudeAcpAgent {
       );
     }
     if (this.providerUpdate) await this.providerUpdate;
+    // Upstream #1755: a fork of a live session starts in the source's live mode,
+    // whatever turn it is cut at; a source not live here starts in the mode the
+    // copy records, as a resume does.
+    const sourceMode = liveForkSourceMode(this.sessions[params.sessionId]);
     // A cut point under `_meta["_claude/forkAt"]` forks from that turn (§6.33);
     // without one the fork copies the whole session. Both copy the transcript
     // now, before the fork's query starts (see planFork).
@@ -2712,8 +2740,9 @@ export class ClaudeAcpAgent {
         additionalDirectories: params.additionalDirectories,
         _meta: params._meta,
       },
-      plan,
+      { ...plan, permissionMode: sourceMode?.permissionMode },
     );
+    this.keepSourcePrePlanMode(response.sessionId, sourceMode);
     // Needs to happen after we return the session
     setTimeout(() => {
       this.sendAvailableCommandsUpdate(response.sessionId);
@@ -3511,6 +3540,10 @@ export class ClaudeAcpAgent {
         params,
       );
       log(result.status === "failed" ? `failed_${result.stage}` : result.status);
+      if (result.status === "rewound") {
+        // The copy is opened by the client next (session/load or resume).
+        this.forkSourceModes.set(result.sessionId, liveForkSourceMode(session)!);
+      }
       return result;
     } finally {
       session.rewindInFlight = false;
@@ -10006,9 +10039,20 @@ export class ClaudeAcpAgent {
       additionalDirectories: params.additionalDirectories,
       _meta: params._meta,
     };
+    // Upstream #1755: a recreated live session keeps its live mode, and the copy
+    // a `_claude/rewind` named starts in its source's; neither in the mode the
+    // transcript records.
+    const sourceMode = existingSession
+      ? liveForkSourceMode(existingSession)
+      : this.forkSourceModes.get(params.sessionId);
+    this.forkSourceModes.delete(params.sessionId);
     let response: NewSessionResponse;
     try {
-      response = await this.createSession(sessionParams, { resume: params.sessionId });
+      response = await this.createSession(sessionParams, {
+        resume: params.sessionId,
+        permissionMode: sourceMode?.permissionMode,
+      });
+      this.keepSourcePrePlanMode(response.sessionId, sourceMode);
     } catch (error) {
       // Claude Code writes the conversation at the first prompt, so a live
       // session never prompted has nothing to resume (upstream #1353). It had
@@ -10035,6 +10079,18 @@ export class ClaudeAcpAgent {
       modes: response.modes,
       configOptions: response.configOptions,
     };
+  }
+
+  /**
+   * As upstream's restart does: a session that starts in plan
+   * from a live source returns, on leaving plan, to the mode the source left
+   * for it, so its ExitPlanMode request lists the same options (#1755).
+   */
+  private keepSourcePrePlanMode(sessionId: string, sourceMode: ForkSourceMode | undefined) {
+    const session = this.sessions[sessionId];
+    if (sourceMode && session?.modes.currentModeId === "plan") {
+      session.prePlanMode = sourceMode.prePlanMode;
+    }
   }
 
   /**
