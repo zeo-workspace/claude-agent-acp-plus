@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.44.0](https://github.com/zeo-workspace/claude-agent-acp-plus/compare/v0.43.1...v0.44.0) (2026-12-17)
+
+
+### Features
+
+* advertise _claude/restoreFiles at initialize to a client with cursors ([22fb893](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/22fb893dbeeda98439b1055b2ecc07772eb874be))
+* announce ACP v1 session cursors, fork at a cursor, _claude/restoreFiles ([b9d35fd](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/b9d35fd35a34c5042fc466f7f63341bc3573aba0))
+* parity round 28 -- ACP v1 cursors, restoreFiles, no bundled Claude CLI ([6696f40](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/6696f4046f97e2d31bab3cd822c587eeb15845ab))
+
+
+### Bug Fixes
+
+* keep each subagent's tasks in its own child session's plan ([#1841](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/1841)) ([34cc595](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/34cc5958a7c9a2af512589fe7f5d8964ba92358e))
+* keep Markdown fences in tool errors inside the error block ([#1829](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/1829)) ([18759b5](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/18759b5602eb325a77efbae39e48dfe9043ff68d))
+* launch npm-installed Claude Code from claude.cmd on Windows ([#1752](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/1752)) ([94f8f31](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/94f8f319ebc048743186c5da7b65aeaca10c3206))
+* leave no orphaned Claude Code process when session requests overlap ([#1860](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/1860)) ([d0651b1](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/d0651b1b2220e889dc4aee7622219ee2b23e36df))
+* refuse a typed /clear, /reset or /new, whose new conversation a session/load can't find ([#1824](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/1824)) ([a456675](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/a4566753a711d9ebe98d1a1549f589c6c1a2bdfe))
+* report a 403 as a refused request, not as a sign-out ([#1818](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/1818)) ([446610a](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/446610ad7e16598d6e43a3c058288250ef8d3938))
+* show a CRLF file's old text with LF line endings in a Write's preview ([#1859](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/1859)) ([25dd241](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/25dd241a531bfcc0dc2db902187ee148d28686c2))
+* show the effort level that Claude Code runs ([#1816](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/1816)) ([d56c1dc](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/d56c1dc6879e3d1834d0d83c1b0c9eb5c5e9eced))
+* show the model Claude Code runs on a fresh session ([#1832](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/1832)) ([0815a08](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/0815a087ca7454fd9724f8e7dfd3dc3353711b1f))
+* start every fork and rewind of a live session in its live permission mode ([#1755](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/1755)) ([13f3cbe](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/13f3cbefbcc8b0b03eb75ac0b8332aeabf3e3f72))
+* the bundle carries no Agent SDK either; npm installs keep the SDK's CLI first ([086318b](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/086318beac591fa4e8437743b1c5b64fb4991a7d))
+* the release bundle no longer carries the Claude CLI; run the system claude ([b5b41f8](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/b5b41f8537d81f06f4c1aee7f071d0dd9ca0f22c))
+* title each forked session from its own prompts ([#1826](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/1826)) ([957c476](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/957c47670d09c1070569b9c4001fd9d57f56af38))
+* update to @anthropic-ai/claude-agent-sdk 0.3.351 and ACP SDK 2.15.0 ([52659fc](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/52659fce6efa2c3ec584c90bfb85d73571184667))
+
 ## [0.43.1](https://github.com/zeo-workspace/claude-agent-acp-plus/compare/v0.43.0...v0.43.1) (2026-12-15)
 
 
