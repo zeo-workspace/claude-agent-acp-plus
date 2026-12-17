@@ -270,7 +270,7 @@ describe("task plan lifecycle", () => {
 
     await agent.prompt({
       sessionId: "test-session",
-      prompt: [{ type: "text", text: "/clear" }],
+      prompt: [{ type: "text", text: "Start over" }],
     });
     await agent.prompt({
       sessionId: "test-session",
@@ -2826,6 +2826,69 @@ describe("permission request cancellation", () => {
       await ask("toolu_model");
       expect(settles(updates, "toolu_model")).toEqual([]);
       expect(session.emittedToolCalls.has("toolu_model")).toBe(true);
+    });
+  });
+
+  // SDK 0.3.347 / CLI 2.1.347 (breaking): read-only or acceptEdits Bash with `$`, brackets,
+  // comments, assignments, newlines or non-ASCII letters goes to `canUseTool`; CLI 2.1.349 asks
+  // before `git status`/`diff`/`log` outside auto mode. Plus must relay each as an ordinary
+  // permission request, in every mode, and hand the client's answer back unchanged.
+  describe("read-only Bash that Claude Code 2.1.347+ asks about", () => {
+    const commands = [
+      "git status",
+      "git diff --stat",
+      "git log -1 --oneline",
+      'ls "$HOME"',
+      "cat notes.txt # the notes",
+      "X=1 printenv X",
+      "echo [a-z]*",
+      "ls\npwd",
+      "cat café.txt",
+    ];
+    function setup(mode: string, optionKind: "allow_once" | "reject_once") {
+      const requests: RequestPermissionRequest[] = [];
+      const mockClient = {
+        sessionUpdate: async () => {},
+        requestPermission: async (params: RequestPermissionRequest) => {
+          requests.push(params);
+          const option = params.options.find((o) => o.kind === optionKind)!;
+          return { outcome: { outcome: "selected", optionId: option.optionId } };
+        },
+      } as unknown as AcpClient;
+      const agent = new ClaudeAcpAgent(mockClient, { log: () => {}, error: () => {} });
+      const session = injectSession(agent, "session-1");
+      session.modes = { currentModeId: mode, availableModes: [] };
+      session.emittedToolCalls.add("tool-1");
+      const ask = (command: string) =>
+        agent.canUseTool("session-1")("Bash", { command }, {
+          signal: new AbortController().signal,
+          suggestions: [],
+          toolUseID: "tool-1",
+        } as any);
+      return { requests, ask };
+    }
+
+    it.each(["default", "acceptEdits", "plan"])(
+      "asks the client in %s mode and runs the command once allowed",
+      async (mode) => {
+        const { requests, ask } = setup(mode, "allow_once");
+        for (const command of commands) {
+          await expect(ask(command)).resolves.toMatchObject({
+            behavior: "allow",
+            updatedInput: { command },
+          });
+        }
+        expect(requests).toHaveLength(commands.length);
+        expect(requests.map((r) => (r.toolCall.rawInput as { command: string }).command)).toEqual(
+          commands,
+        );
+      },
+    );
+
+    it("denies the command when the client rejects it", async () => {
+      const { requests, ask } = setup("default", "reject_once");
+      await expect(ask("git status")).resolves.toMatchObject({ behavior: "deny" });
+      expect(requests).toHaveLength(1);
     });
   });
 
@@ -5455,6 +5518,44 @@ describe("stop reason propagation", () => {
     );
     expect(JSON.stringify(updates)).not.toContain("sessionFailure");
     expect(JSON.stringify(updates)).not.toContain("Claude request failed.");
+  });
+
+  // Upstream #1818: a 403 is a refused request (a firewall in front of the API,
+  // a gateway's access rule), which a new sign-in does not fix -- unless the
+  // token was revoked, which only Claude Code's text names.
+  it.each([
+    [
+      "Failed to authenticate. API Error: 403 Attention Required! | Cloudflare",
+      { category: "service", actions: ["retry"] },
+    ],
+    [
+      "OAuth token revoked. Please log in again or contact your administrator.",
+      { category: "access", actions: ["login"] },
+    ],
+  ] as const)("reads a 403 with %j as %o", async (result, expected) => {
+    const agent = new ClaudeAcpAgent({ sessionUpdate: async () => {} } as unknown as AcpClient, {
+      log: () => {},
+      error: () => {},
+    });
+    (agent as any).clientCapabilities = airSessionFailureCapabilities;
+    injectSession(agent, [
+      createAssistantError("authentication_failed", result),
+      {
+        ...createResultMessage({
+          subtype: "success",
+          stop_reason: "end_turn",
+          is_error: true,
+          result,
+        }),
+        api_error_status: 403,
+      },
+    ]);
+
+    const response = await agent.prompt({
+      sessionId: "test-session",
+      prompt: [{ type: "text", text: "test" }],
+    });
+    expect(sessionFailureFromResponse(response)).toEqual(expect.objectContaining(expected));
   });
 
   it("classifies a live synthetic spend limit as exhausted quota", async () => {

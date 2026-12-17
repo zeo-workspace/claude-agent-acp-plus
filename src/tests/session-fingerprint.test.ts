@@ -61,9 +61,10 @@ describe("session fingerprint — additional directories", () => {
     });
 
     expect(teardown).toHaveBeenCalledWith("s1");
+    // Upstream #1755: the recreated session keeps the live session's mode.
     expect(create).toHaveBeenCalledWith(
       expect.objectContaining({ additionalDirectories: ["/a", "/b"] }),
-      { resume: "s1" },
+      { resume: "s1", permissionMode: "default" },
     );
   });
 

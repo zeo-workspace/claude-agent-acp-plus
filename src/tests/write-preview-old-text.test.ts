@@ -114,4 +114,11 @@ describe("readExistingTextFile", () => {
     writeFileSync(path.join(dir, "big.txt"), "x".repeat(EXISTING_TEXT_MAX_BYTES + 1));
     expect(readExistingTextFile(path.join(dir, "big.txt"))).toBeNull();
   });
+
+  // Upstream #1859: Claude Code's own approval and the diff after the Write show CRLF as
+  // LF, so the preview does too -- else every line of a CRLF file shows as changed.
+  it("shows a CRLF file's text with LF line endings", () => {
+    writeFileSync(path.join(dir, "crlf.txt"), "one\r\ntwo\r\n");
+    expect(readExistingTextFile(path.join(dir, "crlf.txt"))).toBe("one\ntwo\n");
+  });
 });

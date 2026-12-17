@@ -956,6 +956,92 @@ describe("ClaudeAcpAgent settings", () => {
     });
   });
 
+  // Upstream #1816: Claude Code ignores a top-level `effortLevel` of the user settings.
+  it("shows the effort that the CLI runs, not the one of the user settings, also after a model switch", async () => {
+    await fs.promises.writeFile(
+      path.join(tempDir, "settings.json"),
+      JSON.stringify({ effortLevel: "high" }),
+    );
+    const projectDir = path.join(tempDir, "project");
+    await fs.promises.mkdir(projectDir, { recursive: true });
+    const model = (value: string) => ({
+      value,
+      displayName: value,
+      description: "",
+      supportsEffort: true,
+      supportedEffortLevels: ["low", "medium", "high"],
+    });
+    querySpy.mockImplementation(() =>
+      makeMockQuery({
+        initializationResult: async () => ({ models: [model("default"), model("sonnet")] }),
+        applyFlagSettings: async () => {},
+        // Claude Code runs "medium": it does not apply the user's top-level level.
+        getSettings: async () => ({ applied: { effort: "medium" } }),
+      }),
+    );
+    const { ClaudeAcpAgent } = await import("../acp-agent.js");
+    const agent: ClaudeAcpAgentType = new ClaudeAcpAgent(createMockClient());
+    const response = await (agent as any).createSession({ cwd: projectDir, mcpServers: [] });
+    const effort = (options: Array<{ id: string; currentValue?: unknown }>) =>
+      options.find((option) => option.id === "effort")?.currentValue;
+
+    expect(effort(response.configOptions)).toBe("medium");
+    const switched = await agent.setSessionConfigOption({
+      sessionId: response.sessionId,
+      configId: "model",
+      value: "sonnet",
+    });
+    expect(effort(switched.configOptions)).toBe("medium");
+  });
+
+  // Upstream #1832: a fresh session can run a model its settings do not name (the query's
+  // `model` option); Claude Code reports it as `applied.model`.
+  describe("the model a fresh session runs", () => {
+    const rows = [
+      {
+        value: "default",
+        displayName: "Default",
+        description: "",
+        resolvedModel: "claude-opus-5-5",
+      },
+      { value: "fable", displayName: "Fable", description: "", resolvedModel: "claude-fable-5-1" },
+    ];
+    async function start(applied: string | undefined, resume?: string) {
+      const projectDir = path.join(tempDir, "project");
+      await fs.promises.mkdir(projectDir, { recursive: true });
+      const setModel = vi.fn(async () => {});
+      querySpy.mockImplementation(() =>
+        makeMockQuery({
+          initializationResult: async () => ({ models: rows }),
+          setModel,
+          getSettings: async () => ({ applied: { model: applied } }),
+        }),
+      );
+      const { ClaudeAcpAgent } = await import("../acp-agent.js");
+      const agent: ClaudeAcpAgentType = new ClaudeAcpAgent(createMockClient());
+      const response = await (agent as any).createSession(
+        { cwd: projectDir, mcpServers: [] },
+        resume ? { resume } : {},
+      );
+      const model = response.configOptions.find((o: { id: string }) => o.id === "model");
+      return { current: model?.currentValue, setModel };
+    }
+
+    it("shows the row Claude Code runs, without a setModel", async () => {
+      const { current, setModel } = await start("claude-fable-5-1");
+      expect(current).toBe("fable");
+      expect(setModel).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["the model Default resolves to", "claude-opus-5-5"],
+      ["a model no row runs", "claude-haiku-5-5"],
+      ["no report", undefined],
+    ])("keeps Default for %s", async (_label, applied) => {
+      expect((await start(applied)).current).toBe("default");
+    });
+  });
+
   it("resolves model aliases like opus[1m] to the correct model", async () => {
     await fs.promises.writeFile(
       path.join(tempDir, "settings.json"),

@@ -85,6 +85,7 @@ import {
   SDKPartialAssistantMessage,
   SDKSystemMessage,
   SDKUserMessage,
+  SessionMessage,
   SlashCommand,
 } from "@anthropic-ai/claude-agent-sdk";
 import {
@@ -100,6 +101,7 @@ import {
   toGoalSnapshot,
 } from "./goal-extension.js";
 import { cliDelivery } from "./cli-delivery.js";
+import { resolveClaudeCliPath } from "./claude-cli-path.js";
 import {
   clientMcpServerNames,
   refusedMcpServersNotice,
@@ -190,6 +192,9 @@ import {
   type SideQuestionRequest,
   type SideQuestionResult,
 } from "./side-question.js";
+import { refuseTypedClear, typedClearCommand } from "./typed-clear.js";
+import { withEffortInEffect } from "./effort-in-effect.js";
+import { readAppliedSettings } from "./applied-settings.js";
 import {
   FORK_AT_META_KEY,
   parseRewindRequest,
@@ -283,11 +288,35 @@ import {
   unregisterHookCallback,
   TaskState,
   taskStateToPlanEntries,
+  childTaskState,
+  clearTaskState,
   toolInfoFromToolUse,
   toolUpdateFromDiffToolResponse,
   toolUpdateFromToolResult,
 } from "./tools.js";
 import { readExistingTextFile } from "./existing-text.js";
+import {
+  beforeMessageCursorUpdate,
+  beforeUserMessage,
+  type CursorUpdate,
+  endCursorUpdate,
+  endEntryAfter,
+  forkPointOf,
+  hasForkCursor,
+  LastReportedEntity,
+  lastEntryOf,
+  promptGetsCursor,
+  RESTORE_FILES_CAPABILITY_VERSION,
+  RESTORE_FILES_METHOD,
+  withEntityTracking,
+} from "./session-cursors.js";
+import {
+  parseRestoreFilesRequest,
+  type RestoreFilesRequest,
+  type RestoreFilesResult,
+  restoreFilesAt,
+  restoreFilesTarget,
+} from "./restore-files.js";
 import { nodeToWebReadable, nodeToWebWritable, Pushable, unreachable } from "./utils.js";
 import {
   acceptedPlanToolResult,
@@ -701,6 +730,9 @@ type Turn = {
    *  so the consumer can't promote them via the replay; it falls back to
    *  promoting the queue head when the result arrives. */
   isLocalOnlyCommand: boolean;
+  /** Whether the prompt gets a session cursor when Claude Code takes it in
+   *  (see `promptGetsCursor`). */
+  getsCursor?: boolean;
   /** Whitespace-normalized text this turn delivered as live `notice` updates
    *  (SDK `informational` frames on the notice lane). A hook-blocked turn's
    *  result repeats the block reason verbatim with zero output tokens; the
@@ -1247,6 +1279,10 @@ export type Session = {
   /** Accumulated task list for the session, keyed by task ID. Task IDs are
    *  per-session, so this state must not be shared across sessions. */
   taskState: TaskState;
+  /** Upstream #1841: the Task* list of each child session (by child id) whose
+   *  subagent runs on this session's stream, linked to `taskState` (see
+   *  `childTaskState`). */
+  childTaskStates?: Map<string, TaskState>;
   /** Caches `tool_use` blocks by id so the matching `tool_result` can recover
    *  the tool name/input when mapping it to a `tool_call_update`. Per-session
    *  (tool_use ids are only unique within a session) and pruned at
@@ -1455,6 +1491,10 @@ export type Session = {
    *  NOT READ YET — recorded now so the mapping exists if/when we wire up
    *  fork/rewind. */
   messageIdToUuid: Map<string, string>;
+  /** The uuid of the newest entry of the conversation that Claude Code stored,
+   *  as far as the stream showed it (see `endEntryAfter`): the end cursor lies
+   *  after it. Unset while it is not known, such as after a compaction. */
+  lastEntryUuid?: string;
   /** Durable-for-this-consumer failure state shared with session/load replay.
    *  Keeping it on the Session lets replay seed a failure that the persistent
    *  consumer can later clear with the same id and a higher revision. */
@@ -1605,6 +1645,23 @@ export type SDKMessageFilter = {
  * Extra metadata that can be given when creating a new session.
  */
 /** How `ClaudeAcpAgent.createSession` creates a session. */
+/** The live mode a fork of a session starts in (upstream #1755). */
+type ForkSourceMode = { permissionMode: PermissionMode; prePlanMode?: string };
+
+/**
+ * Upstream #1755: the live permission mode of a session, read before any copy
+ * of its transcript, so a fork starts in it rather than in a mode the copy
+ * records. `session/set_mode` reaches the transcript only with the next prompt,
+ * and a copy cut at an older turn records that turn's mode.
+ */
+function liveForkSourceMode(source: Session | undefined): ForkSourceMode | undefined {
+  if (!source) return undefined;
+  return {
+    permissionMode: source.modes.currentModeId as PermissionMode,
+    prePlanMode: source.prePlanMode,
+  };
+}
+
 type SessionCreationOpts = {
   resume?: string;
   forkSession?: boolean;
@@ -1991,13 +2048,18 @@ function recoveredToolInput(prefix: string): Record<string, unknown> | undefined
   }
 }
 
+/** The Claude CLI to spawn: `CLAUDE_CODE_EXECUTABLE`, then the SDK's platform package, then
+ *  `claude` on `PATH`; see `resolveClaudeCliPath()` for why. */
 export async function claudeCliPath(): Promise<string> {
-  if (process.env.CLAUDE_CODE_EXECUTABLE) {
-    return process.env.CLAUDE_CODE_EXECUTABLE;
-  }
-  // The SDK's CLI is a native binary shipped as a platform-specific optional
-  // dependency of @anthropic-ai/claude-agent-sdk. Resolve via a require bound
-  // to the SDK so nested installs are found even when npm doesn't hoist.
+  return (await resolveClaudeCliPath({ env: process.env, sdkPlatformCli })).path;
+}
+
+/** The SDK's native CLI, a platform-specific optional dependency of
+ *  @anthropic-ai/claude-agent-sdk, or undefined when it is not installed (this
+ *  adapter's release bundle leaves it out, with the SDK itself). */
+async function sdkPlatformCli(): Promise<string | undefined> {
+  // Resolve via a require bound to the SDK so nested installs are found even
+  // when npm doesn't hoist.
   const { createRequire } = await import("node:module");
   const req = createRequire(import.meta.resolve("@anthropic-ai/claude-agent-sdk"));
   const ext = process.platform === "win32" ? ".exe" : "";
@@ -2025,10 +2087,7 @@ export async function claudeCliPath(): Promise<string> {
       // try next candidate
     }
   }
-  throw new Error(
-    `Claude native binary not found for ${process.platform}-${process.arch}. ` +
-      `Reinstall @anthropic-ai/claude-agent-sdk without --omit=optional, or set CLAUDE_CODE_EXECUTABLE.`,
-  );
+  return undefined;
 }
 
 function isMuslLibc(): boolean {
@@ -2225,6 +2284,27 @@ export function isReplayHiddenMetaMessage(message: unknown): boolean {
   );
 }
 
+/**
+ * Whether a replay shows `message` as a user message of the session's own
+ * conversation: what a `before:` session cursor can lie before (upstream's
+ * `isShownUserMessage`). Not a subagent's, a peer's or a compaction summary,
+ * not command metadata alone and not a message of tool results alone.
+ */
+export function isShownUserMessage(message: SessionMessage): boolean {
+  if (message.type !== "user" || !message.uuid) return false;
+  if (message.parent_tool_use_id != null) return false;
+  if (isReplayHiddenMetaMessage(message)) return false;
+  if ((message as { isCompactSummary?: unknown }).isCompactSummary === true) return false;
+  const content = stripLocalCommandMetadata(
+    (message.message as { content?: unknown } | undefined)?.content,
+  );
+  if (typeof content === "string") return content.length > 0;
+  return (
+    Array.isArray(content) &&
+    content.some((block) => (block as { type?: unknown } | null)?.type !== "tool_result")
+  );
+}
+
 export function isLocalCommandMetadata(content: unknown): boolean {
   return stripLocalCommandMetadata(content) === null;
 }
@@ -2407,6 +2487,23 @@ export class ClaudeAcpAgent {
   logger: Logger;
   /** `package.json` scripts by directory, shared by every session's task feed. */
   private readonly packageScripts = createPackageScriptReader();
+  /**
+   * Upstream #1755: the live mode of the source of a `_claude/rewind` copy, by
+   * the copy's id, until the client opens it. The copy ends at an older turn,
+   * so the mode it records can be one the user has since left; the copy starts
+   * in the source's mode instead. Consumed by the first open of that id.
+   */
+  private readonly forkSourceModes = new Map<string, ForkSourceMode>();
+  /** What anchors a session cursor: the last entity the client holds per session. */
+  private readonly lastEntities = new LastReportedEntity();
+  private trackingEntities = false;
+  /**
+   * Upstream #1860: the last load, resume, close or delete of each session that
+   * runs now (see {@link inLifecycleQueue}).
+   */
+  private readonly lifecycleQueue = new Map<string, Promise<void>>();
+  /** Set by {@link dispose}: a session start that ends later registers no session. */
+  private disposed = false;
   private readonly sessionModes: SessionModeManager<Session>;
   gatewayAuthRequest?: GatewayAuthRequest;
   /** Set while ACP overrides the agent's native provider configuration. */
@@ -2478,6 +2575,12 @@ export class ClaudeAcpAgent {
 
   async initialize(request: InitializeRequest): Promise<InitializeResponse> {
     this.clientCapabilities = request.clientCapabilities;
+    // Session cursors anchor to what the client holds, so every update it is
+    // sent is seen first -- before child routing, which sends through it.
+    if (this.supportsCursors() && !this.trackingEntities) {
+      this.trackingEntities = true;
+      this.client = withEntityTracking(this.client, this.lastEntities);
+    }
     this.subagentForm = subagentForm(request.clientCapabilities);
     if (this.subagentForm === "rfd" && !this.childSessions) {
       const direct = this.client;
@@ -2614,6 +2717,11 @@ export class ClaudeAcpAgent {
           [REWIND_CAPABILITY_KEY]: { version: REWIND_CAPABILITY_VERSION },
           [CONTEXT_USAGE_CAPABILITY_KEY]: { version: CONTEXT_USAGE_CAPABILITY_VERSION },
           [HOOKS_LISTING_CAPABILITY_KEY]: { version: HOOKS_LISTING_CAPABILITY_VERSION },
+          // Only a client with cursors can address a restore (it takes a
+          // cursorId); announced here so it knows before any cursor arrives.
+          ...(this.supportsCursors()
+            ? { [RESTORE_FILES_METHOD]: { version: RESTORE_FILES_CAPABILITY_VERSION } }
+            : {}),
         },
         promptCapabilities: {
           image: true,
@@ -2670,11 +2778,17 @@ export class ClaudeAcpAgent {
   }
 
   async newSession(params: NewSessionRequest): Promise<NewSessionResponse> {
-    if (this.providerUpdate) await this.providerUpdate;
-    const response = await this.createSession(params, {
-      // Revisit these meta values once we support resume
-      resume: (params._meta as NewSessionMeta | undefined)?.claudeCode?.options?.resume,
-    });
+    const resume = (params._meta as NewSessionMeta | undefined)?.claudeCode?.options?.resume;
+    const open = async () => {
+      if (this.providerUpdate) await this.providerUpdate;
+      // Upstream #1860: the legacy resume answers as `session/resume` does -- it
+      // reuses or replaces a session that is live here, and never starts a
+      // second query beside it.
+      return resume === undefined
+        ? this.createSession(params)
+        : this.getOrCreateSession({ ...params, sessionId: resume });
+    };
+    const response = await (resume === undefined ? open() : this.inLifecycleQueue(resume, open));
     // Needs to happen after we return the session
     setTimeout(() => {
       this.sendAvailableCommandsUpdate(response.sessionId);
@@ -2683,25 +2797,27 @@ export class ClaudeAcpAgent {
   }
 
   async unstable_forkSession(params: ForkSessionRequest): Promise<ForkSessionResponse> {
-    // Session cursors RFD (ACP schema 1.33, upstream #1655): an agent must reject a cursor it did
-    // not issue with -32602 and must not fork the whole session in its place. Plus sends no
-    // `cursor_update`, so every cursor is one it did not issue.
-    if (params.cursorId != null) {
-      throw RequestError.invalidParams(
-        { cursorId: params.cursorId },
-        `session/fork: unknown cursorId ${JSON.stringify(params.cursorId)}; this agent issues no session cursors`,
-      );
-    }
     if (this.providerUpdate) await this.providerUpdate;
+    // Upstream #1755: a fork of a live session starts in the source's live mode,
+    // whatever turn it is cut at; a source not live here starts in the mode the
+    // copy records, as a resume does.
+    const sourceMode = liveForkSourceMode(this.sessions[params.sessionId]);
     // A cut point under `_meta["_claude/forkAt"]` forks from that turn (§6.33);
     // without one the fork copies the whole session. Both copy the transcript
     // now, before the fork's query starts (see planFork).
+    // A session cursor (upstream #1658, #1792) takes precedence; a client
+    // without cursors keeps `_claude/forkAt`.
     const rawCut = params._meta?.[FORK_AT_META_KEY];
-    const plan = await planFork(
-      this.sessionCutDeps(params.sessionId),
-      params.sessionId,
-      rawCut === undefined ? undefined : parseCutAt(rawCut, `session/fork ${FORK_AT_META_KEY}`),
-    );
+    const plan =
+      params.cursorId != null
+        ? await this.planCursorFork(params.sessionId, params.cursorId)
+        : await planFork(
+            this.sessionCutDeps(params.sessionId),
+            params.sessionId,
+            rawCut === undefined
+              ? undefined
+              : parseCutAt(rawCut, `session/fork ${FORK_AT_META_KEY}`),
+          );
     const response = await this.createSession(
       {
         cwd: params.cwd,
@@ -2709,8 +2825,9 @@ export class ClaudeAcpAgent {
         additionalDirectories: params.additionalDirectories,
         _meta: params._meta,
       },
-      plan,
+      { ...plan, permissionMode: sourceMode?.permissionMode },
     );
+    this.keepSourcePrePlanMode(response.sessionId, sourceMode);
     // Needs to happen after we return the session
     setTimeout(() => {
       this.sendAvailableCommandsUpdate(response.sessionId);
@@ -2720,8 +2837,10 @@ export class ClaudeAcpAgent {
 
   async resumeSession(params: ResumeSessionRequest): Promise<ResumeSessionResponse> {
     this.refuseChildSession(params.sessionId, "lifecycle");
-    if (this.providerUpdate) await this.providerUpdate;
-    const result = await this.getOrCreateSession(params);
+    const result = await this.inLifecycleQueue(params.sessionId, async () => {
+      if (this.providerUpdate) await this.providerUpdate;
+      return this.getOrCreateSession(params);
+    });
     await this.restoreChildSessions(params.sessionId);
 
     // Needs to happen after we return the session
@@ -2733,13 +2852,16 @@ export class ClaudeAcpAgent {
 
   async loadSession(params: LoadSessionRequest): Promise<LoadSessionResponse> {
     this.refuseChildSession(params.sessionId, "lifecycle");
-    if (this.providerUpdate) await this.providerUpdate;
-    const timing = debugSessionTiming(this.logger, "load", params.sessionId);
-    const result = await this.getOrCreateSession(params);
-    timing.phase("get-or-create");
+    const result = await this.inLifecycleQueue(params.sessionId, async () => {
+      if (this.providerUpdate) await this.providerUpdate;
+      const timing = debugSessionTiming(this.logger, "load", params.sessionId);
+      const created = await this.getOrCreateSession(params);
+      timing.phase("get-or-create");
 
-    await this.replaySessionHistory(params.sessionId);
-    timing.phase("replay-history");
+      await this.replaySessionHistory(params.sessionId);
+      timing.phase("replay-history");
+      return created;
+    });
 
     // Send available commands after replay so it doesn't interleave with history
     setTimeout(() => {
@@ -3031,6 +3153,10 @@ export class ClaudeAcpAgent {
       return { stopReason: "end_turn" };
     }
 
+    // Upstream #1824: refused before anything reaches Claude Code.
+    const clearRefusal = this.refuseTypedClear(params, session);
+    if (clearRefusal) await clearRefusal;
+
     if (session.autoModeFallbackWarningPending) {
       await this.sessionModes.publishFallbackWarning(params.sessionId, session);
     }
@@ -3105,6 +3231,7 @@ export class ClaudeAcpAgent {
     const turn: Turn = {
       promptUuid,
       isLocalOnlyCommand,
+      getsCursor: promptGetsCursor(params.prompt),
       ...(isUsageCommand
         ? { isUsageCommand: true, usageMarkdownAbort: new AbortController() }
         : {}),
@@ -3119,6 +3246,8 @@ export class ClaudeAcpAgent {
     });
     const response = new Promise<PromptResponse>((resolve, reject) => {
       turn.resolve = (result) => {
+        // Before the response: the client holds the end cursor when the turn has ended.
+        this.announceEndCursor(params.sessionId, session.lastEntryUuid);
         resolve(result);
         completeTurn();
       };
@@ -3168,6 +3297,28 @@ export class ClaudeAcpAgent {
         _meta: { goal },
       },
     });
+  }
+
+  /**
+   * Upstream #1841: the Task* list a message of the agent behind
+   * `parentToolUseId` changes -- its child session's own, when it has one,
+   * else the session's.
+   */
+  private taskStateOf(
+    session: Session,
+    sessionId: string,
+    parentToolUseId: string | null | undefined,
+  ): TaskState {
+    const childId = this.childSessions?.childFor(sessionId, parentToolUseId);
+    return childId ? this.childTaskStateFor(session, childId) : session.taskState;
+  }
+
+  /** The Task* list of the child session `childId` of `session` (upstream #1841). */
+  private childTaskStateFor(session: Session, childId: string): TaskState {
+    const states = (session.childTaskStates ??= new Map());
+    let state = states.get(childId);
+    if (!state) states.set(childId, (state = childTaskState(session.taskState)));
+    return state;
   }
 
   private async publishTaskPlan(sessionId: string, taskState: TaskState): Promise<void> {
@@ -3460,6 +3611,45 @@ export class ClaudeAcpAgent {
     return report;
   }
 
+  /**
+   * Upstream #1824: see typed-clear.ts. Undefined unless the prompt is a typed
+   * clear, so an ordinary prompt reaches its turn without an extra tick.
+   */
+  private refuseTypedClear(params: PromptRequest, session: Session): Promise<void> | undefined {
+    const message = promptToClaude(params);
+    if (!typedClearCommand(message)) return undefined;
+    return refuseTypedClear(
+      message,
+      () => session.query.supportedCommands(),
+      (commands, name) => claudeCodeOffersCommand(commands, session.terminalSlashCommands, name),
+    );
+  }
+
+  /**
+   * The copy a `session/fork` at `cursorId` resumes: the stored history up to
+   * the entry the cursor names. Session cursors RFD: a cursor the agent did
+   * not issue is refused with -32602, never forked as the whole session. The
+   * cursor is found in the history `getSessionMessages` reads, the one whose
+   * cursors a replay announces.
+   */
+  private async planCursorFork(
+    sessionId: string,
+    cursorId: string,
+  ): Promise<{ resume: string; forkSession: boolean }> {
+    const messages = await getSessionMessages(sessionId).catch(() => []);
+    const entryId = forkPointOf(cursorId, messages, isShownUserMessage);
+    if (entryId === undefined) {
+      throw RequestError.invalidParams(
+        { cursorId },
+        `session/fork: unknown cursorId ${JSON.stringify(cursorId)}`,
+      );
+    }
+    return {
+      resume: await this.sessionCutDeps(sessionId).forkTranscript(entryId),
+      forkSession: false,
+    };
+  }
+
   /** Transcript reads and copies for a cut at a turn (fork and rewind). */
   private sessionCutDeps(sessionId: string) {
     return {
@@ -3508,10 +3698,82 @@ export class ClaudeAcpAgent {
         params,
       );
       log(result.status === "failed" ? `failed_${result.stage}` : result.status);
+      if (result.status === "rewound") {
+        // The copy is opened by the client next (session/load or resume).
+        this.forkSourceModes.set(result.sessionId, liveForkSourceMode(session)!);
+      }
       return result;
     } finally {
       session.rewindInFlight = false;
     }
+  }
+
+  /**
+   * `_claude/restoreFiles` (see restore-files.ts): the files back to their
+   * state before the user message of a `before:` session cursor, the
+   * conversation untouched. The same idleness rule as `_claude/rewind`: never
+   * restore files under a running edit.
+   */
+  async restoreFiles(params: RestoreFilesRequest): Promise<RestoreFilesResult> {
+    const { sessionId } = params;
+    const log = (outcome: string) =>
+      this.logger.log(
+        `[restore-files] method=${RESTORE_FILES_METHOD} sessionId=${logValue(sessionId)} outcome=${outcome}`,
+      );
+    const session = Object.hasOwn(this.sessions, sessionId) ? this.sessions[sessionId] : undefined;
+    if (!session) {
+      log("error_unknown_session");
+      throw RequestError.invalidParams(undefined, `unknown session ${sessionId}`);
+    }
+    const uuid = restoreFilesTarget(params.cursorId);
+    if (session.queryRecreateInFlight) {
+      await session.queryRecreateInFlight;
+    }
+    if (session.turnQueue?.length || session.activeTurn || session.rewindInFlight) {
+      log("busy");
+      return { status: "busy" };
+    }
+    session.rewindInFlight = true;
+    try {
+      const result = await restoreFilesAt((at) => session.query.rewindFiles(at), uuid);
+      log(result.status);
+      return result;
+    } finally {
+      session.rewindInFlight = false;
+    }
+  }
+
+  /** Whether the client declared `session.cursors`: only it takes a `cursor_update`. */
+  private supportsCursors(): boolean {
+    return this.clientCapabilities?.session?.cursors != null;
+  }
+
+  /**
+   * Sends a `cursor_update` to a client that declared `session.cursors`, and to
+   * no other: its `SessionUpdate` union is closed. A failed send is logged
+   * only, as the next replay announces the cursor again.
+   */
+  private announceCursor(sessionId: string, update: CursorUpdate): void {
+    if (!this.supportsCursors()) return;
+    this.lastEntities.recordCursor(sessionId, update.cursorId);
+    this.client
+      .sessionUpdate({ sessionId, update } as unknown as SessionNotification)
+      .catch((error) => this.logger.error(`Session ${sessionId}: cursor_update failed:`, error));
+  }
+
+  /**
+   * Announces the cursor at the end of the conversation, after the stored
+   * entry `entryId` and the last entity the client holds; none while either is
+   * unknown. A turn that stored nothing ends where the one before it did, and
+   * that cursor stands: its anchor must not change.
+   */
+  private announceEndCursor(sessionId: string, entryId: string | undefined): void {
+    if (!this.supportsCursors()) return;
+    const anchor = this.lastEntities.after(sessionId);
+    if (!entryId || !anchor) return;
+    const update = endCursorUpdate(entryId, anchor);
+    if (this.lastEntities.announced(sessionId, update.cursorId)) return;
+    this.announceCursor(sessionId, update);
   }
 
   /**
@@ -3921,6 +4183,11 @@ export class ClaudeAcpAgent {
       throw RequestError.internalError(undefined, SESSION_ENDED_MESSAGE);
     }
 
+    // Upstream #1824: before either path, so the detached prompt below never
+    // swallows the refusal into a log line.
+    const clearRefusal = this.refuseTypedClear({ sessionId, prompt: params.prompt }, session);
+    if (clearRefusal) await clearRefusal;
+
     // "A turn is running" = the queue holds an unsettled turn. This covers both
     // the activated turn and one just submitted but not yet echoed/activated,
     // which is exactly the window in which steering is meaningful. This check
@@ -4320,6 +4587,16 @@ export class ClaudeAcpAgent {
     const activateTurn = (turn: Turn) => {
       session.activeTurn = turn;
       session.cancelled = false;
+      // Claude Code took the prompt in. v1 does not report the prompt the
+      // client sent, so its cursor lies after the entity before it; the first
+      // prompt, and one in a session resumed without a replay, has none.
+      if (turn.getsCursor && !turn.isLocalOnlyCommand) {
+        const anchor = this.lastEntities.after(params.sessionId);
+        if (anchor)
+          this.announceCursor(params.sessionId, beforeMessageCursorUpdate(turn.promptUuid, anchor));
+        // Claude Code stores such a prompt: it is the newest entry now.
+        session.lastEntryUuid = turn.promptUuid;
+      }
       ensureUsageMarkdown(turn);
       session.pendingOrphanResults = 0;
       session.orphanCommands?.clear();
@@ -5335,6 +5612,9 @@ export class ClaudeAcpAgent {
                 break;
               }
               case "compact_boundary": {
+                // The stream carries no uuid of what a compaction stores: the
+                // end of the conversation is unknown until the next message.
+                session.lastEntryUuid = endEntryAfter(message, session.lastEntryUuid);
                 // This is the only frame carrying the token counts, and it
                 // arrives AFTER the terminal `status` — so it enriches the
                 // lifecycle rather than reporting an outcome again
@@ -6018,7 +6298,9 @@ export class ClaudeAcpAgent {
                 await publishSessionFailure(
                   message.error_status === null
                     ? "transport_lost"
-                    : providerFailureCategory(message.error),
+                    : providerFailureCategory(message.error, false, {
+                        status: message.error_status,
+                      }),
                   {
                     title,
                     severity: "warning",
@@ -6620,7 +6902,10 @@ export class ClaudeAcpAgent {
                   }
                   if (isFailedResult(message)) {
                     await failActiveWithSessionFailure(
-                      providerFailureCategory(lastAssistantError, lastAssistantWasUsageLimit),
+                      providerFailureCategory(lastAssistantError, lastAssistantWasUsageLimit, {
+                        status: message.api_error_status,
+                        text: message.result,
+                      }),
                       internalErrorForClient(
                         errorKindData(lastAssistantError, turnRateLimit),
                         message.result,
@@ -6929,7 +7214,7 @@ export class ClaudeAcpAgent {
               {
                 clientCapabilities: this.clientCapabilities,
                 cwd: session.cwd,
-                taskState: session.taskState,
+                taskState: this.taskStateOf(session, params.sessionId, message.parent_tool_use_id),
                 emittedToolCalls: session.emittedToolCalls,
                 messageId: currentStreamMessageId,
                 streamedToolInputs,
@@ -6951,6 +7236,7 @@ export class ClaudeAcpAgent {
             if (mappedMessageId && typeof message.uuid === "string" && message.uuid.length > 0) {
               session.messageIdToUuid.set(mappedMessageId, message.uuid);
             }
+            session.lastEntryUuid = endEntryAfter(message, session.lastEntryUuid);
 
             // A replayed user message echoes a queued turn back in submission
             // order. The first echo promotes that turn to active; if a different
@@ -7154,7 +7440,11 @@ export class ClaudeAcpAgent {
                     clientCapabilities: this.clientCapabilities,
                     parentToolUseId: message.parent_tool_use_id,
                     cwd: session.cwd,
-                    taskState: session.taskState,
+                    taskState: this.taskStateOf(
+                      session,
+                      params.sessionId,
+                      message.parent_tool_use_id,
+                    ),
                     messageId: messageIdForGrouping(message),
                   },
                 )) {
@@ -7239,7 +7529,11 @@ export class ClaudeAcpAgent {
                     clientCapabilities: this.clientCapabilities,
                     parentToolUseId: message.parent_tool_use_id,
                     cwd: session.cwd,
-                    taskState: session.taskState,
+                    taskState: this.taskStateOf(
+                      session,
+                      params.sessionId,
+                      message.parent_tool_use_id,
+                    ),
                     messageId: messageIdForGrouping(message),
                   },
                 )) {
@@ -7380,7 +7674,7 @@ export class ClaudeAcpAgent {
                 clientCapabilities: this.clientCapabilities,
                 parentToolUseId: message.parent_tool_use_id,
                 cwd: session.cwd,
-                taskState: session.taskState,
+                taskState: this.taskStateOf(session, params.sessionId, message.parent_tool_use_id),
                 emittedToolCalls: session.emittedToolCalls,
                 messageId: messageIdForGrouping(message),
                 toolUseResult,
@@ -7490,7 +7784,8 @@ export class ClaudeAcpAgent {
             // and task store are independent of the previous transcript.
             // Clear both the in-memory snapshot and the client's visible plan
             // before any follow-up prompt can republish stale tasks.
-            session.taskState.clear();
+            clearTaskState(session.taskState);
+            session.childTaskStates?.clear();
             // A compaction open on the OLD transcript can never terminate on
             // the new one: the uuid its tool call is keyed by belongs to a
             // conversation that no longer exists.
@@ -8073,27 +8368,58 @@ export class ClaudeAcpAgent {
 
   /** Tear down all active sessions. Called when the ACP connection closes. */
   async dispose(): Promise<void> {
+    this.disposed = true;
     await Promise.all(Object.keys(this.sessions).map((id) => this.teardownSession(id)));
+  }
+
+  /**
+   * Upstream #1860: runs `request`, which starts or ends the query of
+   * `sessionId`, after the last such request of the session ends -- a load, a
+   * resume (the legacy `session/new` one too), a close or a delete. A second
+   * load then finds the session of the first and starts no second Claude Code
+   * process, and a close ends the session a running load starts. The mark is
+   * set before the first `await`.
+   */
+  private inLifecycleQueue<T>(sessionId: string, request: () => Promise<T>): Promise<T> {
+    const previous = this.lifecycleQueue.get(sessionId);
+    const run = previous ? previous.then(request) : request();
+    const settled = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.lifecycleQueue.set(sessionId, settled);
+    void settled.then(() => {
+      if (this.lifecycleQueue.get(sessionId) === settled) this.lifecycleQueue.delete(sessionId);
+    });
+    return run;
   }
 
   async closeSession(params: CloseSessionRequest): Promise<CloseSessionResponse> {
     this.refuseChildSession(params.sessionId, "lifecycle");
-    if (!this.sessions[params.sessionId]) {
-      throw new Error("Session not found");
-    }
-    await this.teardownSession(params.sessionId);
+    await this.inLifecycleQueue(params.sessionId, async () => {
+      if (!this.sessions[params.sessionId]) {
+        throw new Error("Session not found");
+      }
+      await this.teardownSession(params.sessionId);
+      // The client no longer holds the session's entities.
+      this.lastEntities.forget(params.sessionId);
+    });
     return {};
   }
 
   async deleteSession(params: DeleteSessionRequest): Promise<DeleteSessionResponse> {
-    // Tear down any active in-memory state first so the on-disk file isn't
-    // recreated by an outstanding query writing to it.
-    if (this.sessions[params.sessionId]) {
-      await this.teardownSession(params.sessionId);
-    }
-    // A never-prompted, unknown or non-UUID session has no transcript, and
-    // deleting it succeeds (upstream #1351); any other SDK failure still fails.
-    await deleteSessionIfStored(params.sessionId, deleteSession);
+    this.forkSourceModes.delete(params.sessionId);
+    this.lastEntities.forget(params.sessionId);
+    await this.inLifecycleQueue(params.sessionId, async () => {
+      // Tear down any active in-memory state first so the on-disk file isn't
+      // recreated by an outstanding query writing to it.
+      if (this.sessions[params.sessionId]) {
+        await this.teardownSession(params.sessionId);
+      }
+      // A never-prompted, unknown or non-UUID session has no transcript, and
+      // deleting it succeeds (upstream #1351); any other SDK failure still fails.
+      await deleteSessionIfStored(params.sessionId, deleteSession);
+    });
     return {};
   }
 
@@ -8345,7 +8671,10 @@ export class ClaudeAcpAgent {
           registerHooks: false,
           clientCapabilities: this.clientCapabilities,
           cwd: this.sessions[parentId]?.cwd,
-          taskState: this.sessions[parentId]?.taskState,
+          // The child's own Task* list, as live (upstream #1841).
+          taskState: this.sessions[parentId]
+            ? this.childTaskStateFor(this.sessions[parentId], record.agentId)
+            : undefined,
           messageId: messageIdForGrouping(message),
           timestamp: transcriptTime(message),
         },
@@ -8427,7 +8756,33 @@ export class ClaudeAcpAgent {
     let replayingFileChangeAudit = false;
     const replayFileChangeAuditToolUseIds = new Set<string>();
 
+    // Session cursors: a replay rebuilds the client's entities, and its cursors
+    // anchor to those. Only the history `getSessionMessages` reads gets them --
+    // the one a fork at a cursor reads (see planCursorFork) -- not the
+    // pre-compaction part put back for display.
+    this.lastEntities.forget(sessionId);
+    const cursorUuids = new Set(
+      this.supportsCursors()
+        ? sdkMessages.flatMap((m, i) =>
+            hasForkCursor(sdkMessages, i, isShownUserMessage) ? [m.uuid] : [],
+          )
+        : [],
+    );
+    let pendingCursor: string | undefined;
+    // Announced once the client holds the user message the anchor names: a
+    // message the replay ends up not showing gets no cursor.
+    const flushCursor = () => {
+      const uuid = pendingCursor;
+      pendingCursor = undefined;
+      const last = uuid === undefined ? undefined : this.lastEntities.last(sessionId);
+      if (uuid !== undefined && last?.type === "user_message" && last.messageId === uuid) {
+        this.announceCursor(sessionId, beforeMessageCursorUpdate(uuid, beforeUserMessage(uuid)));
+      }
+    };
+
     for (const message of messages) {
+      flushCursor();
+      if (cursorUuids.has(message.uuid)) pendingCursor = message.uuid;
       if (isReplayHiddenMetaMessage(message)) {
         continue;
       }
@@ -8576,6 +8931,12 @@ export class ClaudeAcpAgent {
         await this.replayLaunchesIn(sessionId, content, childLaunches, replayedChildren);
       }
     }
+    flushCursor();
+    // The end of the replayed history gets the end cursor; a live session that
+    // saw its own stream knows its end better.
+    const lastEntry = lastEntryOf(sdkMessages);
+    if (session && session.lastEntryUuid === undefined) session.lastEntryUuid = lastEntry;
+    this.announceEndCursor(sessionId, session?.lastEntryUuid ?? lastEntry);
   }
 
   async readTextFile(params: ReadTextFileRequest): Promise<ReadTextFileResponse> {
@@ -9349,6 +9710,8 @@ export class ClaudeAcpAgent {
           effortFlagSettings(newEffort, session.ultracodeRequested),
         );
       }
+      // Upstream #1816: the rebuild read the level from the settings again.
+      session.configOptions = await withEffortInEffect(session.query, session.configOptions);
 
       // Emit current_mode_update only after session.modes AND
       // session.configOptions have been fully reconciled. This way, a failure
@@ -10003,9 +10366,20 @@ export class ClaudeAcpAgent {
       additionalDirectories: params.additionalDirectories,
       _meta: params._meta,
     };
+    // Upstream #1755: a recreated live session keeps its live mode, and the copy
+    // a `_claude/rewind` named starts in its source's; neither in the mode the
+    // transcript records.
+    const sourceMode = existingSession
+      ? liveForkSourceMode(existingSession)
+      : this.forkSourceModes.get(params.sessionId);
+    this.forkSourceModes.delete(params.sessionId);
     let response: NewSessionResponse;
     try {
-      response = await this.createSession(sessionParams, { resume: params.sessionId });
+      response = await this.createSession(sessionParams, {
+        resume: params.sessionId,
+        permissionMode: sourceMode?.permissionMode,
+      });
+      this.keepSourcePrePlanMode(response.sessionId, sourceMode);
     } catch (error) {
       // Claude Code writes the conversation at the first prompt, so a live
       // session never prompted has nothing to resume (upstream #1353). It had
@@ -10032,6 +10406,18 @@ export class ClaudeAcpAgent {
       modes: response.modes,
       configOptions: response.configOptions,
     };
+  }
+
+  /**
+   * As upstream's restart does: a session that starts in plan
+   * from a live source returns, on leaving plan, to the mode the source left
+   * for it, so its ExitPlanMode request lists the same options (#1755).
+   */
+  private keepSourcePrePlanMode(sessionId: string, sourceMode: ForkSourceMode | undefined) {
+    const session = this.sessions[sessionId];
+    if (sourceMode && session?.modes.currentModeId === "plan") {
+      session.prePlanMode = sourceMode.prePlanMode;
+    }
   }
 
   /**
@@ -10122,6 +10508,9 @@ export class ClaudeAcpAgent {
       sessionId = randomUUID();
     }
 
+    // Upstream #1752: resolved before the settings watchers open, so a start that
+    // fails here (a batch file it cannot map, no CLI at all) leaves none behind.
+    const pathToClaudeCodeExecutable = await claudeCliPath();
     const input = new Pushable<SDKUserMessage>();
 
     const settingsManager = new SettingsManager(params.cwd, {
@@ -10459,7 +10848,7 @@ export class ClaudeAcpAgent {
             supportedDialogKinds: [REFUSAL_FALLBACK_DIALOG_KIND],
           }
         : {}),
-      pathToClaudeCodeExecutable: process.env.CLAUDE_CODE_EXECUTABLE ?? (await claudeCliPath()),
+      pathToClaudeCodeExecutable,
       extraArgs: {
         ...userProvidedOptions?.extraArgs,
         "replay-user-messages": "",
@@ -10544,6 +10933,9 @@ export class ClaudeAcpAgent {
               createTaskHook({
                 taskState,
                 onChange: () => this.publishTaskPlan(sessionId, taskState),
+                // Upstream #1841: a subagent with a child session keeps its tasks there.
+                childSession: (agentId) =>
+                  this.childSessions?.isChild(agentId) ? agentId : undefined,
               }),
             ],
           },
@@ -10555,6 +10947,9 @@ export class ClaudeAcpAgent {
               createTaskHook({
                 taskState,
                 onChange: () => this.publishTaskPlan(sessionId, taskState),
+                // Upstream #1841: a subagent with a child session keeps its tasks there.
+                childSession: (agentId) =>
+                  this.childSessions?.isChild(agentId) ? agentId : undefined,
               }),
             ],
           },
@@ -10711,6 +11106,7 @@ export class ClaudeAcpAgent {
       this.logger,
       creationOpts.resume !== undefined,
       creationOpts.resume,
+      creationOpts.resume === undefined ? await readAppliedModel(q) : undefined,
     );
 
     // Resolve the current model's capabilities separately from the stable
@@ -10798,7 +11194,7 @@ export class ClaudeAcpAgent {
 
     const workflowsDisabled = settingsManager.getSettings().disableWorkflows === true;
     const ultracodeRequested = settingsManager.getSettings().ultracode === true;
-    const configOptions = buildConfigOptions(
+    let configOptions = buildConfigOptions(
       modes,
       models,
       // Catalog-based (see `modelInfos` above), matching the model-switch
@@ -10851,6 +11247,8 @@ export class ClaudeAcpAgent {
     ) {
       await q.applyFlagSettings(effortFlagSettings(initialEffort.currentValue, ultracodeRequested));
     }
+    // Upstream #1816: after the apply, the level Claude Code really runs.
+    configOptions = await withEffortInEffect(q, configOptions);
     // Seed the context window WITHOUT any extra IPC on the session/new path.
     // On session/load, the resumed session's own `getContextUsage` report — a
     // response `getAvailableModels` already awaited to learn the live model
@@ -10878,6 +11276,16 @@ export class ClaudeAcpAgent {
         ? { size: resumedContextWindow, authoritative: true }
         : immediateContextWindow(providerCacheKey, models.currentModelId, catalogModelInfo);
 
+    // Upstream #1860: a start that ends after `dispose()` closes its query
+    // instead of registering a session nothing would ever close.
+    if (this.disposed) {
+      try {
+        q.close();
+      } catch (closeError) {
+        this.logger.error(`Failed to close a query that started after dispose: ${closeError}`);
+      }
+      throw RequestError.internalError(undefined, SESSION_ENDED_MESSAGE);
+    }
     this.sessions[sessionId] = {
       query: q,
       input: input,
@@ -12085,6 +12493,12 @@ async function readResumedLiveModel(
   }
 }
 
+/** Upstream #1832: `applied.model` of Claude Code's `get_settings` answer, if a non-empty string. */
+async function readAppliedModel(query: Query): Promise<string | undefined> {
+  const model = (await readAppliedSettings(query))?.model;
+  return typeof model === "string" && model.trim() ? model : undefined;
+}
+
 async function getAvailableModels(
   query: Query,
   /** Deprecation-UNfiltered catalog (allowlist-applied when configured):
@@ -12105,6 +12519,8 @@ async function getAvailableModels(
    *  the flag every branch below tests, because a caller may legitimately know
    *  it is resuming without having an id to hand. */
   resumedSessionId?: string,
+  /** Upstream #1832: the model Claude Code says it runs (`applied.model`). */
+  appliedModel?: string,
 ): Promise<{
   modelState: SessionModelState;
   resumedContextWindow: number | null;
@@ -12171,10 +12587,28 @@ async function getAvailableModels(
     resumedLiveRead = true;
   }
 
+  // Upstream #1832: a fresh session can run a model that neither env nor
+  // settings name (e.g. the query's `model` option under
+  // `_meta.claudeCode.options`). Show the listed row Claude Code runs; keep
+  // `default` when it resolves to that model or no row runs it. No `setModel`:
+  // the CLI already runs it.
+  if (
+    resolvedFromInput === undefined &&
+    !isResumedSession &&
+    appliedModel !== undefined &&
+    currentModel.value === "default"
+  ) {
+    const applied = canonicalizeModelId(appliedModel);
+    const runsApplied = (model: ModelInfo) =>
+      canonicalizeModelId(model.resolvedModel ?? model.value) === applied;
+    if (!runsApplied(currentModel)) currentModel = models.find(runsApplied) ?? currentModel;
+  }
+
   // Skip the setModel round-trip when we can prove the SDK has already landed
   // on the same model. Two cases qualify:
-  //  (a) No override applied — currentModel is the SDK's own default (or, on
-  //      resume, the live model read back from the SDK above); nothing to sync.
+  //  (a) No override applied — currentModel is the SDK's own default, the row
+  //      `applied.model` names (fresh sessions), or, on resume, the live model
+  //      read back from the SDK above; nothing to sync.
   //  (b) The resolver returned the user's input verbatim AND that value exists
   //      in the SDK's original model list — meaning no fuzzy match or
   //      allowlist rewrite was involved, and the SDK (which reads the same
@@ -12276,6 +12710,27 @@ const HIDDEN_BUILT_IN_COMMANDS: ReadonlySet<string> = new Set([
   "reload-plugins",
 ]);
 
+/** Whether the client is offered `command`: not hidden, and not one the CLI's
+ *  `system`/init tagged terminal-bound. */
+function offeredToClient(command: SlashCommand, terminalCommands: readonly string[] | undefined) {
+  return (
+    !terminalCommands?.includes(command.name) &&
+    !(command.builtin && HIDDEN_BUILT_IN_COMMANDS.has(command.name))
+  );
+}
+
+/** Whether Claude Code offers the client a command named `name` (upstream #1824):
+ *  a user's own `clear` is, Claude Code's hidden built-in one is not. */
+export function claudeCodeOffersCommand(
+  commands: readonly SlashCommand[],
+  terminalCommands: readonly string[] | undefined,
+  name: string,
+): boolean {
+  return commands.some(
+    (command) => command.name === name && offeredToClient(command, terminalCommands),
+  );
+}
+
 export function getAvailableSlashCommands(
   commands: SlashCommand[],
   // Names the CLI tagged terminal-bound on `system`/init (their UX lives in
@@ -12284,11 +12739,7 @@ export function getAvailableSlashCommands(
   terminalCommands?: readonly string[],
 ): AvailableCommand[] {
   const advertised: AvailableCommand[] = commands
-    .filter(
-      (command) =>
-        !terminalCommands?.includes(command.name) &&
-        !(command.builtin && HIDDEN_BUILT_IN_COMMANDS.has(command.name)),
-    )
+    .filter((command) => offeredToClient(command, terminalCommands))
     .map((command) => {
       const input = command.argumentHint
         ? {
@@ -13436,6 +13887,11 @@ export function runAcp(logger?: Logger) {
     )
     .onRequest<RewindRequest, RewindResult>(REWIND_METHOD, { parse: parseRewindRequest }, (ctx) =>
       agent.rewind(ctx.params),
+    )
+    .onRequest<RestoreFilesRequest, RestoreFilesResult>(
+      RESTORE_FILES_METHOD,
+      { parse: parseRestoreFilesRequest },
+      (ctx) => agent.restoreFiles(ctx.params),
     )
     .onRequest<SideQuestionRequest, SideQuestionResult>(
       BTW_METHOD,

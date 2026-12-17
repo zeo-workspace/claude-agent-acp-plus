@@ -8,6 +8,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 let capturedOptions: Options | undefined;
+/** The queries the SDK started, each one a Claude Code process (upstream #1860). */
+let queryStarts: number;
 let contextUsageResult: (() => Promise<{ rawMaxTokens: number; model?: string }>) | undefined;
 let contextUsageCalls: Array<{ detail?: "summary" | "full" } | undefined> = [];
 let interruptImpl: (() => Promise<undefined>) | undefined;
@@ -23,6 +25,7 @@ vi.mock("@anthropic-ai/claude-agent-sdk", async () => {
     ...actual,
     query: (args: { prompt: unknown; options: Options }) => {
       capturedOptions = args.options;
+      queryStarts++;
       return makeMockQuery({
         interrupt: () => (interruptImpl ? interruptImpl() : Promise.resolve(undefined)),
         close: () => closeSpy(),
@@ -71,6 +74,7 @@ describe("createSession options merging", () => {
 
   beforeEach(async () => {
     capturedOptions = undefined;
+    queryStarts = 0;
     contextUsageResult = undefined;
     contextUsageCalls = [];
     interruptImpl = undefined;
@@ -872,6 +876,55 @@ describe("createSession options merging", () => {
       expect(closed).toBe("closed");
       expect(closeSpy).toHaveBeenCalledOnce();
     });
+  });
+
+  describe("requests of one session that overlap (upstream #1860)", () => {
+    const params = { sessionId: "lifecycle-probe", cwd: process.cwd(), mcpServers: [] };
+
+    it.each(["loadSession", "resumeSession"] as const)(
+      "starts one Claude Code process for two %s calls in the same tick",
+      async (open) => {
+        await Promise.all([agent[open](params), agent[open](params)]);
+
+        expect(queryStarts).toBe(1);
+      },
+    );
+
+    it.each(["closeSession", "deleteSession"] as const)(
+      "%s ends the session that a running load starts",
+      async (end) => {
+        const loading = agent.loadSession(params);
+
+        await Promise.all([loading, agent[end]({ sessionId: params.sessionId })]);
+
+        expect(closeSpy).toHaveBeenCalledOnce();
+        expect((agent as unknown as { sessions: object }).sessions).toEqual({});
+      },
+    );
+
+    it("reuses a live session that a session/new resumes", async () => {
+      const cwd = process.cwd();
+      const { sessionId } = await agent.newSession({ cwd, mcpServers: [] });
+
+      const response = await agent.newSession({
+        cwd,
+        mcpServers: [],
+        _meta: { claudeCode: { options: { resume: sessionId } } },
+      });
+
+      expect(response.sessionId).toBe(sessionId);
+      expect(queryStarts).toBe(1);
+    });
+  });
+
+  it("closes the query of a session start that ends after dispose, and registers no session", async () => {
+    const starting = agent.newSession({ cwd: process.cwd(), mcpServers: [] });
+
+    await agent.dispose();
+
+    await expect(starting).rejects.toThrow("session has ended");
+    expect(closeSpy).toHaveBeenCalledOnce();
+    expect((agent as unknown as { sessions: object }).sessions).toEqual({});
   });
 
   describe("context window seeding", () => {

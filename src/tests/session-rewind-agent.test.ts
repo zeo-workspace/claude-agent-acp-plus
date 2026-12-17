@@ -106,9 +106,11 @@ describe("session/fork with a cut point", () => {
     });
 
     expect(sdk.forkSession).toHaveBeenCalledWith("s1", { upToMessageId: "a1" });
+    // In the live source's mode (#1755), not the one the copy records.
     expect(createSession).toHaveBeenCalledWith(expect.anything(), {
       resume: "forked-session",
       forkSession: false,
+      permissionMode: "default",
     });
   });
 

@@ -57,6 +57,11 @@ import { fileURLToPath } from "node:url";
  *     worktree sandbox escape), and background Bash commands that finish at once
  *     no longer lose their output.
  *
+ *   - **0.3.341 -> 0.3.351, 2026-12-16, by hand (parity round 28, item 273).** With ACP
+ *     SDK 2.15.0 and @anthropic-ai/sdk 1.22.0; the cooldown is waived by the operator for
+ *     this round. Bundles CLI 2.1.351: from 2.1.347 read-only Bash with shell syntax, and
+ *     from 2.1.349 `git status`/`diff`/`log`, reach `canUseTool`, which plus relays as
+ *     ordinary permission requests (acp-agent.test.ts).
  *   - **0.3.332 -> 0.3.341, 2026-12-10, by hand.** With ACP SDK 2.14.0 (schema v1.37: a
  *     disposed MCP-over-ACP registration now answers -32002, Resource not found, where it
  *     answered -33001) and @anthropic-ai/sdk 1.20.0; the cooldown is waived by the operator
@@ -109,7 +114,7 @@ const MIRROR_ROOT = join(HERE, "..", "..");
 const FORK_ROOT = join(MIRROR_ROOT, "..", "fork");
 
 const SDK = "@anthropic-ai/claude-agent-sdk";
-const PINNED = "0.3.341";
+const PINNED = "0.3.351";
 
 function readJson(path: string): Record<string, any> {
   return JSON.parse(readFileSync(path, "utf8"));

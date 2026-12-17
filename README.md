@@ -155,6 +155,23 @@ npm install -g @lucascouts/claude-agent-acp-plus
 This puts `claude-agent-acp-plus` on your `PATH`. Point your ACP client at it — in Zed, an
 `agent_servers` entry of `"type": "custom"` whose `command` is `claude-agent-acp-plus`.
 
+### Which Claude Code it runs
+
+The adapter spawns Claude Code, Anthropic's CLI, and looks for it in this order:
+
+1. `CLAUDE_CODE_EXECUTABLE`, when set.
+2. The Agent SDK's platform package (`@anthropic-ai/claude-agent-sdk-<platform>-<arch>`), which
+   `npm install` fetches from Anthropic's registry as an optional dependency.
+3. `claude` on `PATH` (absolute entries only) — Claude Code installed as Anthropic publishes it.
+
+The release bundle attached to each GitHub release (the one the bentoo overlay packages) carries
+only freely licensed code: **not** Claude Code and **not** `@anthropic-ai/claude-agent-sdk`, which
+are Anthropic's proprietary software and not ours to redistribute. A packager fetches the SDK from
+the npm registry at the version the bundle's `sdk-pin.env` names, and installs Claude Code from
+Anthropic (<https://code.claude.com/docs/en/setup>; on Gentoo, `dev-util/claude-code`) at least at
+the `CLAUDE_CODE_MIN_PV` it names. Claude Code older than 2.1.328 cannot take a session's MCP
+servers and settings over stdin.
+
 ## Test
 
 ```bash

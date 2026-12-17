@@ -91,7 +91,10 @@ jobs:
       - run: npm ci
       - run: npm run build
       # Flat bundle (no top-level dir) consumed by the bentoo overlay ebuild:
-      # dist/ + production node_modules + package.json + README/LICENSE.
+      # dist/ + production node_modules + package.json + README/LICENSE + sdk-pin.env,
+      # freely licensed code only: scripts/build-bundle.sh leaves out Anthropic's Agent
+      # SDK and Claude CLI (all rights reserved) and fails if either, or any package
+      # outside its license allowlist, gets in.
       - name: Build and upload bundle
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -102,13 +105,8 @@ jobs:
             echo "::notice::$asset is already attached to $TAG_NAME; nothing to do"
             exit 0
           fi
-          stage="$(mktemp -d)"
-          cp package.json package-lock.json README.md LICENSE "$stage/"
-          cp -r dist "$stage/dist"
-          (cd "$stage" && npm ci --omit=dev --loglevel=error && rm package-lock.json)
-          tar -czf "claude-agent-acp-plus-${version}-bundle.tar.gz" \
-            -C "$stage" package.json README.md LICENSE dist node_modules
-          gh release upload "$TAG_NAME" "claude-agent-acp-plus-${version}-bundle.tar.gz"
+          bundle="$(bash scripts/build-bundle.sh "$version")"
+          gh release upload "$TAG_NAME" "$bundle"
 
   publish-npm:
     name: Publish to npm

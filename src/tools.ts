@@ -1076,6 +1076,10 @@ function toAcpContentUpdate(
   content: any,
   isError: boolean = false,
 ): { content?: ToolCallContent[] } {
+  // Upstream #1829: a string is a text block, so it is fenced the same way.
+  if (typeof content === "string" && content.length > 0) {
+    content = { type: "text", text: content };
+  }
   if (Array.isArray(content) && content.length > 0) {
     return {
       content: content.map((c: any) => ({
@@ -1092,18 +1096,6 @@ function toAcpContentUpdate(
         },
       ],
     };
-  } else if (typeof content === "string" && content.length > 0) {
-    return {
-      content: [
-        {
-          type: "content",
-          content: {
-            type: "text",
-            text: isError ? `\`\`\`\n${content}\n\`\`\`` : content,
-          },
-        },
-      ],
-    };
   }
   return {};
 }
@@ -1111,15 +1103,14 @@ function toAcpContentUpdate(
 function toAcpContentBlock(content: ToolResultContent, isError: boolean): ContentBlock {
   const wrapText = (text: string): ContentBlock => ({
     type: "text" as const,
-    text: isError ? `\`\`\`\n${text}\n\`\`\`` : text,
+    // Upstream #1829: a fence longer than any in the error, so a Markdown
+    // fence inside it cannot close the error block early.
+    text: isError ? markdownEscape(text) : text,
   });
 
   switch (content.type) {
     case "text":
-      return {
-        type: "text" as const,
-        text: isError ? `\`\`\`\n${content.text}\n\`\`\`` : content.text,
-      };
+      return wrapText(content.text);
     case "image":
       if (content.source.type === "base64") {
         return {
@@ -1468,12 +1459,48 @@ export function applyTaskUpdate(state: TaskState, input: TaskUpdateInput | undef
   });
 }
 
+/** The lists of a root session's child sessions (see `childTaskState`), by the root's list. */
+const childTaskStates = new WeakMap<TaskState, Set<TaskState>>();
+const isChildTaskState = new WeakSet<TaskState>();
+
+/**
+ * Upstream #1841: a new Task* list for a child session of the session whose
+ * list is `root`. Claude Code keeps one list for all the agents of a session,
+ * so a TaskList result holds every agent's tasks without saying whose:
+ * {@link applyTaskList} gives a child's list only its own tasks, and the
+ * root's those of no child.
+ */
+export function childTaskState(root: TaskState): TaskState {
+  const child: TaskState = new Map();
+  isChildTaskState.add(child);
+  let children = childTaskStates.get(root);
+  if (!children) childTaskStates.set(root, (children = new Set()));
+  children.add(child);
+  return child;
+}
+
+/**
+ * Empties a root's list for a new conversation, whose task ids start again at
+ * 1: the lists of its children are unlinked too (upstream #1841).
+ */
+export function clearTaskState(state: TaskState): void {
+  state.clear();
+  childTaskStates.delete(state);
+}
+
 export function applyTaskList(state: TaskState, output: TaskListOutput): void {
   const previous = new Map(state);
+  const children = [...(childTaskStates.get(state) ?? [])];
   state.clear();
   const retired = retiredTaskIds.get(state);
   for (const task of output.tasks) {
     if (task.status === "completed" && retired?.has(task.id)) continue;
+    // A child keeps only the tasks it already holds; the root every task no
+    // child holds (upstream #1841).
+    const own = isChildTaskState.has(state)
+      ? previous.has(task.id)
+      : !children.some((child) => child.has(task.id));
+    if (!own) continue;
     const existing = previous.get(task.id);
     state.set(task.id, {
       subject: task.subject,
@@ -1655,11 +1682,21 @@ export const createPostToolUseHook =
  * a real subject, instead of synthesizing a placeholder with empty content.
  */
 export const createTaskHook =
-  (options: { taskState: TaskState; onChange?: () => Promise<void> }): HookCallback =>
+  (options: {
+    taskState: TaskState;
+    onChange?: () => Promise<void>;
+    /** The child session of the subagent `agentId`, if it has one (upstream #1841). */
+    childSession?: (agentId: string) => string | undefined;
+  }): HookCallback =>
   async (input): Promise<{ continue: boolean }> => {
     const taskId =
       "task_id" in input && typeof input.task_id === "string" ? input.task_id : undefined;
     if (!taskId) return { continue: true };
+    // A task of a subagent with a child session is that session's: its
+    // TaskCreate and TaskUpdate results already go to the child's plan. The
+    // child is announced at the subagent's `task_started`, before it runs a
+    // tool; a hook that came before it would still go to the parent's plan.
+    if (input.agent_id && options.childSession?.(input.agent_id)) return { continue: true };
 
     if (input.hook_event_name === "TaskCreated") {
       if (!input.task_subject) return { continue: true };
