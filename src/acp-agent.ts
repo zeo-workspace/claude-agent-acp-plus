@@ -193,6 +193,7 @@ import {
 } from "./side-question.js";
 import { refuseTypedClear, typedClearCommand } from "./typed-clear.js";
 import { withEffortInEffect } from "./effort-in-effect.js";
+import { readAppliedSettings } from "./applied-settings.js";
 import {
   FORK_AT_META_KEY,
   parseRewindRequest,
@@ -10894,6 +10895,7 @@ export class ClaudeAcpAgent {
       this.logger,
       creationOpts.resume !== undefined,
       creationOpts.resume,
+      creationOpts.resume === undefined ? await readAppliedModel(q) : undefined,
     );
 
     // Resolve the current model's capabilities separately from the stable
@@ -12280,6 +12282,12 @@ async function readResumedLiveModel(
   }
 }
 
+/** Upstream #1832: `applied.model` of Claude Code's `get_settings` answer, if a non-empty string. */
+async function readAppliedModel(query: Query): Promise<string | undefined> {
+  const model = (await readAppliedSettings(query))?.model;
+  return typeof model === "string" && model.trim() ? model : undefined;
+}
+
 async function getAvailableModels(
   query: Query,
   /** Deprecation-UNfiltered catalog (allowlist-applied when configured):
@@ -12300,6 +12308,8 @@ async function getAvailableModels(
    *  the flag every branch below tests, because a caller may legitimately know
    *  it is resuming without having an id to hand. */
   resumedSessionId?: string,
+  /** Upstream #1832: the model Claude Code says it runs (`applied.model`). */
+  appliedModel?: string,
 ): Promise<{
   modelState: SessionModelState;
   resumedContextWindow: number | null;
@@ -12366,10 +12376,28 @@ async function getAvailableModels(
     resumedLiveRead = true;
   }
 
+  // Upstream #1832: a fresh session can run a model that neither env nor
+  // settings name (e.g. the query's `model` option under
+  // `_meta.claudeCode.options`). Show the listed row Claude Code runs; keep
+  // `default` when it resolves to that model or no row runs it. No `setModel`:
+  // the CLI already runs it.
+  if (
+    resolvedFromInput === undefined &&
+    !isResumedSession &&
+    appliedModel !== undefined &&
+    currentModel.value === "default"
+  ) {
+    const applied = canonicalizeModelId(appliedModel);
+    const runsApplied = (model: ModelInfo) =>
+      canonicalizeModelId(model.resolvedModel ?? model.value) === applied;
+    if (!runsApplied(currentModel)) currentModel = models.find(runsApplied) ?? currentModel;
+  }
+
   // Skip the setModel round-trip when we can prove the SDK has already landed
   // on the same model. Two cases qualify:
-  //  (a) No override applied — currentModel is the SDK's own default (or, on
-  //      resume, the live model read back from the SDK above); nothing to sync.
+  //  (a) No override applied — currentModel is the SDK's own default, the row
+  //      `applied.model` names (fresh sessions), or, on resume, the live model
+  //      read back from the SDK above; nothing to sync.
   //  (b) The resolver returned the user's input verbatim AND that value exists
   //      in the SDK's original model list — meaning no fuzzy match or
   //      allowlist rewrite was involved, and the SDK (which reads the same

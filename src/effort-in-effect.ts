@@ -9,31 +9,8 @@
  * `get_settings` answer names the level it applies: `applied.effort`.
  */
 import type { SessionConfigOption } from "@agentclientprotocol/sdk";
+import { readAppliedSettings } from "./applied-settings.js";
 import { EFFORT_CONFIG_ID } from "./session-config-ids.js";
-
-/** As `readSkippedSettings`: a CLI that never answers must not wedge a start. */
-const EFFORT_READ_TIMEOUT_MS = 5_000;
-
-/** `applied.effort` of Claude Code's `get_settings` answer, or undefined. Never rejects. */
-async function appliedEffort(query: object): Promise<unknown> {
-  const getSettings = (query as { getSettings?: unknown }).getSettings;
-  if (typeof getSettings !== "function") return undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const late = new Promise<undefined>((resolve) => {
-      timer = setTimeout(() => resolve(undefined), EFFORT_READ_TIMEOUT_MS);
-    });
-    const response = await Promise.race([
-      (getSettings as () => Promise<unknown>).call(query),
-      late,
-    ]);
-    return (response as { applied?: { effort?: unknown } } | null | undefined)?.applied?.effort;
-  } catch {
-    return undefined;
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 /**
  * `configOptions` whose effort option shows `applied.effort` where it showed
@@ -47,7 +24,7 @@ export async function withEffortInEffect(
 ): Promise<SessionConfigOption[]> {
   const option = configOptions.find((candidate) => candidate.id === EFFORT_CONFIG_ID);
   if (option?.type !== "select" || option.currentValue === "default") return configOptions;
-  const inEffect = await appliedEffort(query);
+  const inEffect = (await readAppliedSettings(query))?.effort;
   if (inEffect === option.currentValue) return configOptions;
   if (!option.options.some((entry) => "value" in entry && entry.value === inEffect)) {
     return configOptions;

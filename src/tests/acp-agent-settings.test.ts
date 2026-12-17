@@ -994,6 +994,54 @@ describe("ClaudeAcpAgent settings", () => {
     expect(effort(switched.configOptions)).toBe("medium");
   });
 
+  // Upstream #1832: a fresh session can run a model its settings do not name (the query's
+  // `model` option); Claude Code reports it as `applied.model`.
+  describe("the model a fresh session runs", () => {
+    const rows = [
+      {
+        value: "default",
+        displayName: "Default",
+        description: "",
+        resolvedModel: "claude-opus-5-5",
+      },
+      { value: "fable", displayName: "Fable", description: "", resolvedModel: "claude-fable-5-1" },
+    ];
+    async function start(applied: string | undefined, resume?: string) {
+      const projectDir = path.join(tempDir, "project");
+      await fs.promises.mkdir(projectDir, { recursive: true });
+      const setModel = vi.fn(async () => {});
+      querySpy.mockImplementation(() =>
+        makeMockQuery({
+          initializationResult: async () => ({ models: rows }),
+          setModel,
+          getSettings: async () => ({ applied: { model: applied } }),
+        }),
+      );
+      const { ClaudeAcpAgent } = await import("../acp-agent.js");
+      const agent: ClaudeAcpAgentType = new ClaudeAcpAgent(createMockClient());
+      const response = await (agent as any).createSession(
+        { cwd: projectDir, mcpServers: [] },
+        resume ? { resume } : {},
+      );
+      const model = response.configOptions.find((o: { id: string }) => o.id === "model");
+      return { current: model?.currentValue, setModel };
+    }
+
+    it("shows the row Claude Code runs, without a setModel", async () => {
+      const { current, setModel } = await start("claude-fable-5-1");
+      expect(current).toBe("fable");
+      expect(setModel).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["the model Default resolves to", "claude-opus-5-5"],
+      ["a model no row runs", "claude-haiku-5-5"],
+      ["no report", undefined],
+    ])("keeps Default for %s", async (_label, applied) => {
+      expect((await start(applied)).current).toBe("default");
+    });
+  });
+
   it("resolves model aliases like opus[1m] to the correct model", async () => {
     await fs.promises.writeFile(
       path.join(tempDir, "settings.json"),
