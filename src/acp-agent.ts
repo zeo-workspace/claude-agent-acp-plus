@@ -100,6 +100,7 @@ import {
   toGoalSnapshot,
 } from "./goal-extension.js";
 import { cliDelivery } from "./cli-delivery.js";
+import { resolveClaudeCliPath } from "./claude-cli-path.js";
 import {
   clientMcpServerNames,
   refusedMcpServersNotice,
@@ -1991,13 +1992,18 @@ function recoveredToolInput(prefix: string): Record<string, unknown> | undefined
   }
 }
 
+/** The Claude CLI to spawn: `CLAUDE_CODE_EXECUTABLE`, then `claude` on `PATH`, then the SDK's
+ *  platform package; see `resolveClaudeCliPath()` for why. */
 export async function claudeCliPath(): Promise<string> {
-  if (process.env.CLAUDE_CODE_EXECUTABLE) {
-    return process.env.CLAUDE_CODE_EXECUTABLE;
-  }
-  // The SDK's CLI is a native binary shipped as a platform-specific optional
-  // dependency of @anthropic-ai/claude-agent-sdk. Resolve via a require bound
-  // to the SDK so nested installs are found even when npm doesn't hoist.
+  return (await resolveClaudeCliPath({ env: process.env, sdkPlatformCli })).path;
+}
+
+/** The SDK's native CLI, a platform-specific optional dependency of
+ *  @anthropic-ai/claude-agent-sdk, or undefined when it is not installed (this
+ *  adapter's release bundle leaves it out). */
+async function sdkPlatformCli(): Promise<string | undefined> {
+  // Resolve via a require bound to the SDK so nested installs are found even
+  // when npm doesn't hoist.
   const { createRequire } = await import("node:module");
   const req = createRequire(import.meta.resolve("@anthropic-ai/claude-agent-sdk"));
   const ext = process.platform === "win32" ? ".exe" : "";
@@ -2025,10 +2031,7 @@ export async function claudeCliPath(): Promise<string> {
       // try next candidate
     }
   }
-  throw new Error(
-    `Claude native binary not found for ${process.platform}-${process.arch}. ` +
-      `Reinstall @anthropic-ai/claude-agent-sdk without --omit=optional, or set CLAUDE_CODE_EXECUTABLE.`,
-  );
+  return undefined;
 }
 
 function isMuslLibc(): boolean {
@@ -10459,7 +10462,7 @@ export class ClaudeAcpAgent {
             supportedDialogKinds: [REFUSAL_FALLBACK_DIALOG_KIND],
           }
         : {}),
-      pathToClaudeCodeExecutable: process.env.CLAUDE_CODE_EXECUTABLE ?? (await claudeCliPath()),
+      pathToClaudeCodeExecutable: await claudeCliPath(),
       extraArgs: {
         ...userProvidedOptions?.extraArgs,
         "replay-user-messages": "",
