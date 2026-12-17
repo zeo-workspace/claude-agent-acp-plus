@@ -85,6 +85,7 @@ import {
   SDKPartialAssistantMessage,
   SDKSystemMessage,
   SDKUserMessage,
+  SessionMessage,
   SlashCommand,
 } from "@anthropic-ai/claude-agent-sdk";
 import {
@@ -294,6 +295,27 @@ import {
   toolUpdateFromToolResult,
 } from "./tools.js";
 import { readExistingTextFile } from "./existing-text.js";
+import {
+  beforeMessageCursorUpdate,
+  beforeUserMessage,
+  type CursorUpdate,
+  endCursorUpdate,
+  endEntryAfter,
+  forkPointOf,
+  hasForkCursor,
+  LastReportedEntity,
+  lastEntryOf,
+  promptGetsCursor,
+  RESTORE_FILES_METHOD,
+  withEntityTracking,
+} from "./session-cursors.js";
+import {
+  parseRestoreFilesRequest,
+  type RestoreFilesRequest,
+  type RestoreFilesResult,
+  restoreFilesAt,
+  restoreFilesTarget,
+} from "./restore-files.js";
 import { nodeToWebReadable, nodeToWebWritable, Pushable, unreachable } from "./utils.js";
 import {
   acceptedPlanToolResult,
@@ -707,6 +729,9 @@ type Turn = {
    *  so the consumer can't promote them via the replay; it falls back to
    *  promoting the queue head when the result arrives. */
   isLocalOnlyCommand: boolean;
+  /** Whether the prompt gets a session cursor when Claude Code takes it in
+   *  (see `promptGetsCursor`). */
+  getsCursor?: boolean;
   /** Whitespace-normalized text this turn delivered as live `notice` updates
    *  (SDK `informational` frames on the notice lane). A hook-blocked turn's
    *  result repeats the block reason verbatim with zero output tokens; the
@@ -1465,6 +1490,10 @@ export type Session = {
    *  NOT READ YET — recorded now so the mapping exists if/when we wire up
    *  fork/rewind. */
   messageIdToUuid: Map<string, string>;
+  /** The uuid of the newest entry of the conversation that Claude Code stored,
+   *  as far as the stream showed it (see `endEntryAfter`): the end cursor lies
+   *  after it. Unset while it is not known, such as after a compaction. */
+  lastEntryUuid?: string;
   /** Durable-for-this-consumer failure state shared with session/load replay.
    *  Keeping it on the Session lets replay seed a failure that the persistent
    *  consumer can later clear with the same id and a higher revision. */
@@ -2254,6 +2283,27 @@ export function isReplayHiddenMetaMessage(message: unknown): boolean {
   );
 }
 
+/**
+ * Whether a replay shows `message` as a user message of the session's own
+ * conversation: what a `before:` session cursor can lie before (upstream's
+ * `isShownUserMessage`). Not a subagent's, a peer's or a compaction summary,
+ * not command metadata alone and not a message of tool results alone.
+ */
+export function isShownUserMessage(message: SessionMessage): boolean {
+  if (message.type !== "user" || !message.uuid) return false;
+  if (message.parent_tool_use_id != null) return false;
+  if (isReplayHiddenMetaMessage(message)) return false;
+  if ((message as { isCompactSummary?: unknown }).isCompactSummary === true) return false;
+  const content = stripLocalCommandMetadata(
+    (message.message as { content?: unknown } | undefined)?.content,
+  );
+  if (typeof content === "string") return content.length > 0;
+  return (
+    Array.isArray(content) &&
+    content.some((block) => (block as { type?: unknown } | null)?.type !== "tool_result")
+  );
+}
+
 export function isLocalCommandMetadata(content: unknown): boolean {
   return stripLocalCommandMetadata(content) === null;
 }
@@ -2443,6 +2493,9 @@ export class ClaudeAcpAgent {
    * in the source's mode instead. Consumed by the first open of that id.
    */
   private readonly forkSourceModes = new Map<string, ForkSourceMode>();
+  /** What anchors a session cursor: the last entity the client holds per session. */
+  private readonly lastEntities = new LastReportedEntity();
+  private trackingEntities = false;
   /**
    * Upstream #1860: the last load, resume, close or delete of each session that
    * runs now (see {@link inLifecycleQueue}).
@@ -2521,6 +2574,12 @@ export class ClaudeAcpAgent {
 
   async initialize(request: InitializeRequest): Promise<InitializeResponse> {
     this.clientCapabilities = request.clientCapabilities;
+    // Session cursors anchor to what the client holds, so every update it is
+    // sent is seen first -- before child routing, which sends through it.
+    if (this.supportsCursors() && !this.trackingEntities) {
+      this.trackingEntities = true;
+      this.client = withEntityTracking(this.client, this.lastEntities);
+    }
     this.subagentForm = subagentForm(request.clientCapabilities);
     if (this.subagentForm === "rfd" && !this.childSessions) {
       const direct = this.client;
@@ -2732,15 +2791,6 @@ export class ClaudeAcpAgent {
   }
 
   async unstable_forkSession(params: ForkSessionRequest): Promise<ForkSessionResponse> {
-    // Session cursors RFD (ACP schema 1.33, upstream #1655): an agent must reject a cursor it did
-    // not issue with -32602 and must not fork the whole session in its place. Plus sends no
-    // `cursor_update`, so every cursor is one it did not issue.
-    if (params.cursorId != null) {
-      throw RequestError.invalidParams(
-        { cursorId: params.cursorId },
-        `session/fork: unknown cursorId ${JSON.stringify(params.cursorId)}; this agent issues no session cursors`,
-      );
-    }
     if (this.providerUpdate) await this.providerUpdate;
     // Upstream #1755: a fork of a live session starts in the source's live mode,
     // whatever turn it is cut at; a source not live here starts in the mode the
@@ -2749,12 +2799,19 @@ export class ClaudeAcpAgent {
     // A cut point under `_meta["_claude/forkAt"]` forks from that turn (§6.33);
     // without one the fork copies the whole session. Both copy the transcript
     // now, before the fork's query starts (see planFork).
+    // A session cursor (upstream #1658, #1792) takes precedence; a client
+    // without cursors keeps `_claude/forkAt`.
     const rawCut = params._meta?.[FORK_AT_META_KEY];
-    const plan = await planFork(
-      this.sessionCutDeps(params.sessionId),
-      params.sessionId,
-      rawCut === undefined ? undefined : parseCutAt(rawCut, `session/fork ${FORK_AT_META_KEY}`),
-    );
+    const plan =
+      params.cursorId != null
+        ? await this.planCursorFork(params.sessionId, params.cursorId)
+        : await planFork(
+            this.sessionCutDeps(params.sessionId),
+            params.sessionId,
+            rawCut === undefined
+              ? undefined
+              : parseCutAt(rawCut, `session/fork ${FORK_AT_META_KEY}`),
+          );
     const response = await this.createSession(
       {
         cwd: params.cwd,
@@ -3168,6 +3225,7 @@ export class ClaudeAcpAgent {
     const turn: Turn = {
       promptUuid,
       isLocalOnlyCommand,
+      getsCursor: promptGetsCursor(params.prompt),
       ...(isUsageCommand
         ? { isUsageCommand: true, usageMarkdownAbort: new AbortController() }
         : {}),
@@ -3182,6 +3240,8 @@ export class ClaudeAcpAgent {
     });
     const response = new Promise<PromptResponse>((resolve, reject) => {
       turn.resolve = (result) => {
+        // Before the response: the client holds the end cursor when the turn has ended.
+        this.announceEndCursor(params.sessionId, session.lastEntryUuid);
         resolve(result);
         completeTurn();
       };
@@ -3559,6 +3619,31 @@ export class ClaudeAcpAgent {
     );
   }
 
+  /**
+   * The copy a `session/fork` at `cursorId` resumes: the stored history up to
+   * the entry the cursor names. Session cursors RFD: a cursor the agent did
+   * not issue is refused with -32602, never forked as the whole session. The
+   * cursor is found in the history `getSessionMessages` reads, the one whose
+   * cursors a replay announces.
+   */
+  private async planCursorFork(
+    sessionId: string,
+    cursorId: string,
+  ): Promise<{ resume: string; forkSession: boolean }> {
+    const messages = await getSessionMessages(sessionId).catch(() => []);
+    const entryId = forkPointOf(cursorId, messages, isShownUserMessage);
+    if (entryId === undefined) {
+      throw RequestError.invalidParams(
+        { cursorId },
+        `session/fork: unknown cursorId ${JSON.stringify(cursorId)}`,
+      );
+    }
+    return {
+      resume: await this.sessionCutDeps(sessionId).forkTranscript(entryId),
+      forkSession: false,
+    };
+  }
+
   /** Transcript reads and copies for a cut at a turn (fork and rewind). */
   private sessionCutDeps(sessionId: string) {
     return {
@@ -3615,6 +3700,74 @@ export class ClaudeAcpAgent {
     } finally {
       session.rewindInFlight = false;
     }
+  }
+
+  /**
+   * `_claude/restoreFiles` (see restore-files.ts): the files back to their
+   * state before the user message of a `before:` session cursor, the
+   * conversation untouched. The same idleness rule as `_claude/rewind`: never
+   * restore files under a running edit.
+   */
+  async restoreFiles(params: RestoreFilesRequest): Promise<RestoreFilesResult> {
+    const { sessionId } = params;
+    const log = (outcome: string) =>
+      this.logger.log(
+        `[restore-files] method=${RESTORE_FILES_METHOD} sessionId=${logValue(sessionId)} outcome=${outcome}`,
+      );
+    const session = Object.hasOwn(this.sessions, sessionId) ? this.sessions[sessionId] : undefined;
+    if (!session) {
+      log("error_unknown_session");
+      throw RequestError.invalidParams(undefined, `unknown session ${sessionId}`);
+    }
+    const uuid = restoreFilesTarget(params.cursorId);
+    if (session.queryRecreateInFlight) {
+      await session.queryRecreateInFlight;
+    }
+    if (session.turnQueue?.length || session.activeTurn || session.rewindInFlight) {
+      log("busy");
+      return { status: "busy" };
+    }
+    session.rewindInFlight = true;
+    try {
+      const result = await restoreFilesAt((at) => session.query.rewindFiles(at), uuid);
+      log(result.status);
+      return result;
+    } finally {
+      session.rewindInFlight = false;
+    }
+  }
+
+  /** Whether the client declared `session.cursors`: only it takes a `cursor_update`. */
+  private supportsCursors(): boolean {
+    return this.clientCapabilities?.session?.cursors != null;
+  }
+
+  /**
+   * Sends a `cursor_update` to a client that declared `session.cursors`, and to
+   * no other: its `SessionUpdate` union is closed. A failed send is logged
+   * only, as the next replay announces the cursor again.
+   */
+  private announceCursor(sessionId: string, update: CursorUpdate): void {
+    if (!this.supportsCursors()) return;
+    this.lastEntities.recordCursor(sessionId, update.cursorId);
+    this.client
+      .sessionUpdate({ sessionId, update } as unknown as SessionNotification)
+      .catch((error) => this.logger.error(`Session ${sessionId}: cursor_update failed:`, error));
+  }
+
+  /**
+   * Announces the cursor at the end of the conversation, after the stored
+   * entry `entryId` and the last entity the client holds; none while either is
+   * unknown. A turn that stored nothing ends where the one before it did, and
+   * that cursor stands: its anchor must not change.
+   */
+  private announceEndCursor(sessionId: string, entryId: string | undefined): void {
+    if (!this.supportsCursors()) return;
+    const anchor = this.lastEntities.after(sessionId);
+    if (!entryId || !anchor) return;
+    const update = endCursorUpdate(entryId, anchor);
+    if (this.lastEntities.announced(sessionId, update.cursorId)) return;
+    this.announceCursor(sessionId, update);
   }
 
   /**
@@ -4428,6 +4581,16 @@ export class ClaudeAcpAgent {
     const activateTurn = (turn: Turn) => {
       session.activeTurn = turn;
       session.cancelled = false;
+      // Claude Code took the prompt in. v1 does not report the prompt the
+      // client sent, so its cursor lies after the entity before it; the first
+      // prompt, and one in a session resumed without a replay, has none.
+      if (turn.getsCursor && !turn.isLocalOnlyCommand) {
+        const anchor = this.lastEntities.after(params.sessionId);
+        if (anchor)
+          this.announceCursor(params.sessionId, beforeMessageCursorUpdate(turn.promptUuid, anchor));
+        // Claude Code stores such a prompt: it is the newest entry now.
+        session.lastEntryUuid = turn.promptUuid;
+      }
       ensureUsageMarkdown(turn);
       session.pendingOrphanResults = 0;
       session.orphanCommands?.clear();
@@ -5443,6 +5606,9 @@ export class ClaudeAcpAgent {
                 break;
               }
               case "compact_boundary": {
+                // The stream carries no uuid of what a compaction stores: the
+                // end of the conversation is unknown until the next message.
+                session.lastEntryUuid = endEntryAfter(message, session.lastEntryUuid);
                 // This is the only frame carrying the token counts, and it
                 // arrives AFTER the terminal `status` — so it enriches the
                 // lifecycle rather than reporting an outcome again
@@ -7064,6 +7230,7 @@ export class ClaudeAcpAgent {
             if (mappedMessageId && typeof message.uuid === "string" && message.uuid.length > 0) {
               session.messageIdToUuid.set(mappedMessageId, message.uuid);
             }
+            session.lastEntryUuid = endEntryAfter(message, session.lastEntryUuid);
 
             // A replayed user message echoes a queued turn back in submission
             // order. The first echo promotes that turn to active; if a different
@@ -8228,12 +8395,15 @@ export class ClaudeAcpAgent {
         throw new Error("Session not found");
       }
       await this.teardownSession(params.sessionId);
+      // The client no longer holds the session's entities.
+      this.lastEntities.forget(params.sessionId);
     });
     return {};
   }
 
   async deleteSession(params: DeleteSessionRequest): Promise<DeleteSessionResponse> {
     this.forkSourceModes.delete(params.sessionId);
+    this.lastEntities.forget(params.sessionId);
     await this.inLifecycleQueue(params.sessionId, async () => {
       // Tear down any active in-memory state first so the on-disk file isn't
       // recreated by an outstanding query writing to it.
@@ -8580,7 +8750,33 @@ export class ClaudeAcpAgent {
     let replayingFileChangeAudit = false;
     const replayFileChangeAuditToolUseIds = new Set<string>();
 
+    // Session cursors: a replay rebuilds the client's entities, and its cursors
+    // anchor to those. Only the history `getSessionMessages` reads gets them --
+    // the one a fork at a cursor reads (see planCursorFork) -- not the
+    // pre-compaction part put back for display.
+    this.lastEntities.forget(sessionId);
+    const cursorUuids = new Set(
+      this.supportsCursors()
+        ? sdkMessages.flatMap((m, i) =>
+            hasForkCursor(sdkMessages, i, isShownUserMessage) ? [m.uuid] : [],
+          )
+        : [],
+    );
+    let pendingCursor: string | undefined;
+    // Announced once the client holds the user message the anchor names: a
+    // message the replay ends up not showing gets no cursor.
+    const flushCursor = () => {
+      const uuid = pendingCursor;
+      pendingCursor = undefined;
+      const last = uuid === undefined ? undefined : this.lastEntities.last(sessionId);
+      if (uuid !== undefined && last?.type === "user_message" && last.messageId === uuid) {
+        this.announceCursor(sessionId, beforeMessageCursorUpdate(uuid, beforeUserMessage(uuid)));
+      }
+    };
+
     for (const message of messages) {
+      flushCursor();
+      if (cursorUuids.has(message.uuid)) pendingCursor = message.uuid;
       if (isReplayHiddenMetaMessage(message)) {
         continue;
       }
@@ -8729,6 +8925,12 @@ export class ClaudeAcpAgent {
         await this.replayLaunchesIn(sessionId, content, childLaunches, replayedChildren);
       }
     }
+    flushCursor();
+    // The end of the replayed history gets the end cursor; a live session that
+    // saw its own stream knows its end better.
+    const lastEntry = lastEntryOf(sdkMessages);
+    if (session && session.lastEntryUuid === undefined) session.lastEntryUuid = lastEntry;
+    this.announceEndCursor(sessionId, session?.lastEntryUuid ?? lastEntry);
   }
 
   async readTextFile(params: ReadTextFileRequest): Promise<ReadTextFileResponse> {
@@ -13679,6 +13881,11 @@ export function runAcp(logger?: Logger) {
     )
     .onRequest<RewindRequest, RewindResult>(REWIND_METHOD, { parse: parseRewindRequest }, (ctx) =>
       agent.rewind(ctx.params),
+    )
+    .onRequest<RestoreFilesRequest, RestoreFilesResult>(
+      RESTORE_FILES_METHOD,
+      { parse: parseRestoreFilesRequest },
+      (ctx) => agent.restoreFiles(ctx.params),
     )
     .onRequest<SideQuestionRequest, SideQuestionResult>(
       BTW_METHOD,
