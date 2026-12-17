@@ -1,5 +1,6 @@
 import { accessSync, constants, statSync } from "node:fs";
-import { delimiter, isAbsolute, join } from "node:path";
+import { open } from "node:fs/promises";
+import { delimiter, isAbsolute, join, win32 } from "node:path";
 
 /** A `process.platform` value; spelled this way because eslint has no `NodeJS` global. */
 export type ClaudeCliPlatform = typeof process.platform;
@@ -51,12 +52,62 @@ export interface ClaudeCliLookup {
   sdkPlatformCli: () => Promise<string | undefined>;
   isExecutable?: (file: string) => boolean;
   platform?: ClaudeCliPlatform;
+  /** The first two bytes of `file` as text, or undefined when it cannot be read. */
+  readHeader?: (file: string) => Promise<string | undefined>;
+}
+
+async function readFileHeader(file: string): Promise<string | undefined> {
+  try {
+    const handle = await open(file);
+    try {
+      const header = Buffer.alloc(2);
+      await handle.read(header, 0, 2, 0);
+      return header.toString();
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Upstream #1752: the native `claude.exe` that npm's Windows `claude.cmd` shim runs. Node cannot
+ * spawn a batch file (EINVAL), and the shim only runs the package's `bin\claude.exe`, which npm
+ * installs at a fixed path from it: `node_modules\` beside a global shim, `..\` from a project's
+ * `node_modules\.bin\`. Any other batch file may set up an environment or pick another CLI, so it
+ * is refused rather than guessed at.
+ */
+async function windowsBatchCliPath(
+  named: string,
+  readHeader: (file: string) => Promise<string | undefined>,
+): Promise<string> {
+  if (win32.basename(named).toLowerCase() === "claude.cmd") {
+    for (const modules of ["node_modules", ".."]) {
+      const exe = win32.join(
+        win32.dirname(named),
+        modules,
+        "@anthropic-ai",
+        "claude-code",
+        "bin",
+        "claude.exe",
+      );
+      // A skipped Claude Code postinstall leaves a text placeholder at bin\claude.exe.
+      if ((await readHeader(exe)) === "MZ") return exe;
+    }
+  }
+  throw new Error(
+    `Cannot launch the Windows batch file named by CLAUDE_CODE_EXECUTABLE (${named}). ` +
+      `Set CLAUDE_CODE_EXECUTABLE to the native claude.exe, or unset it to use the Claude Code ` +
+      `found on PATH.`,
+  );
 }
 
 /**
  * The Claude CLI this adapter spawns, in this order:
  *
- * 1. `CLAUDE_CODE_EXECUTABLE`, as named.
+ * 1. `CLAUDE_CODE_EXECUTABLE`, as named; on Windows, npm's `claude.cmd` shim is mapped to the
+ *    `claude.exe` it runs (upstream #1752), and any other batch file is refused.
  * 2. The SDK's optional platform package (`@anthropic-ai/claude-agent-sdk-<platform>-<arch>`),
  *    which an npm install fetches from Anthropic's registry — the CLI the SDK was released with,
  *    as upstream resolves it.
@@ -73,7 +124,15 @@ export async function resolveClaudeCliPath(
   lookup: ClaudeCliLookup,
 ): Promise<{ path: string; source: ClaudeCliSource }> {
   const named = lookup.env.CLAUDE_CODE_EXECUTABLE;
-  if (named) return { path: named, source: "env" };
+  if (named) {
+    if ((lookup.platform ?? process.platform) === "win32" && /\.(cmd|bat)$/i.test(named)) {
+      return {
+        path: await windowsBatchCliPath(named, lookup.readHeader ?? readFileHeader),
+        source: "env",
+      };
+    }
+    return { path: named, source: "env" };
+  }
   const fromSdk = await lookup.sdkPlatformCli();
   if (fromSdk) return { path: fromSdk, source: "sdk" };
   const onPath = findClaudeOnPath(lookup.env, lookup.isExecutable, lookup.platform);

@@ -10300,6 +10300,9 @@ export class ClaudeAcpAgent {
       sessionId = randomUUID();
     }
 
+    // Upstream #1752: resolved before the settings watchers open, so a start that
+    // fails here (a batch file it cannot map, no CLI at all) leaves none behind.
+    const pathToClaudeCodeExecutable = await claudeCliPath();
     const input = new Pushable<SDKUserMessage>();
 
     const settingsManager = new SettingsManager(params.cwd, {
@@ -10637,7 +10640,7 @@ export class ClaudeAcpAgent {
             supportedDialogKinds: [REFUSAL_FALLBACK_DIALOG_KIND],
           }
         : {}),
-      pathToClaudeCodeExecutable: await claudeCliPath(),
+      pathToClaudeCodeExecutable,
       extraArgs: {
         ...userProvidedOptions?.extraArgs,
         "replay-user-messages": "",

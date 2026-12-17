@@ -79,6 +79,51 @@ describe("resolveClaudeCliPath", () => {
   });
 });
 
+// Upstream #1752: Node cannot spawn a batch file (EINVAL), and npm's Windows `claude.cmd` only
+// runs the package's `bin\claude.exe`, at a fixed path from the shim.
+describe("CLAUDE_CODE_EXECUTABLE naming a Windows batch file", () => {
+  const lookup = (named: string, natives: string[]) => ({
+    env: { CLAUDE_CODE_EXECUTABLE: named },
+    sdkPlatformCli: withoutSdk,
+    platform: "win32" as const,
+    // A native exe starts with "MZ"; a skipped postinstall leaves a text placeholder.
+    readHeader: async (file: string) => (natives.includes(file) ? "MZ" : "#!"),
+  });
+
+  it.each([
+    [
+      "a global shim",
+      "C:\\npm\\claude.cmd",
+      "C:\\npm\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe",
+    ],
+    [
+      "a project's node_modules\\.bin shim",
+      "C:\\p\\node_modules\\.bin\\CLAUDE.CMD",
+      "C:\\p\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe",
+    ],
+  ])("runs the claude.exe beside %s", async (_label, named, exe) => {
+    await expect(resolveClaudeCliPath(lookup(named, [exe]))).resolves.toEqual({
+      path: exe,
+      source: "env",
+    });
+  });
+
+  it("refuses a batch file it cannot map to a native claude.exe", async () => {
+    await expect(resolveClaudeCliPath(lookup("C:\\tools\\wrap.bat", []))).rejects.toThrow(
+      /Cannot launch the Windows batch file named by CLAUDE_CODE_EXECUTABLE/,
+    );
+    await expect(resolveClaudeCliPath(lookup("C:\\npm\\claude.cmd", []))).rejects.toThrow(
+      /native claude\.exe/,
+    );
+  });
+
+  it("leaves a .cmd name alone off Windows", async () => {
+    await expect(
+      resolveClaudeCliPath({ ...lookup("/x/claude.cmd", []), platform: "linux" }),
+    ).resolves.toEqual({ path: "/x/claude.cmd", source: "env" });
+  });
+});
+
 describe("findClaudeOnPath", () => {
   it("never searches an empty or relative PATH entry (the cwd is the user's project)", () => {
     const seen: string[] = [];
