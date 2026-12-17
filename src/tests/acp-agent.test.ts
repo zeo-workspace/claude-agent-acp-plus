@@ -2486,15 +2486,9 @@ describe("prompt conversion", () => {
 });
 
 describe.skipIf(!process.env.RUN_INTEGRATION_TESTS)("SDK behavior", () => {
-  it("finds vendored cli path when no claude is on PATH", async () => {
-    vi.stubEnv("PATH", "");
-    vi.stubEnv("CLAUDE_CODE_EXECUTABLE", "");
-    try {
-      const path = await claudeCliPath();
-      expect(path).toMatch(/@anthropic-ai\/claude-agent-sdk-[^/]+\/claude(\.exe)?$/);
-    } finally {
-      vi.unstubAllEnvs();
-    }
+  it("finds vendored cli path", async () => {
+    const path = await claudeCliPath();
+    expect(path).toMatch(/@anthropic-ai\/claude-agent-sdk-[^/]+\/claude(\.exe)?$/);
   });
 
   it("query has a 'default' model", async () => {

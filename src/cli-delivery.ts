@@ -45,8 +45,9 @@ const OUTDATED_CLI = /is too old to read MCP servers|unknown option '--initializ
 /**
  * One actionable error for a CLI too old for stdin delivery, instead of the CLI's bare exit text:
  * the one `CLAUDE_CODE_EXECUTABLE` names (ported from upstream #1741), or the `claude` on `PATH`
- * that `resolveClaudeCliPath()` picks before the SDK's own. The SDK's platform package is
- * always new enough, so a failure with neither is left to the caller.
+ * that `resolveClaudeCliPath()` falls back to when the SDK's platform package is not installed.
+ * The SDK's platform package is always new enough, so a failure with neither is left to the
+ * caller.
  */
 export function outdatedCliError(
   error: unknown,

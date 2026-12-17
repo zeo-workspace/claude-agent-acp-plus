@@ -1,7 +1,7 @@
-// The order in which the adapter finds the Claude CLI: CLAUDE_CODE_EXECUTABLE, then `claude` on
-// PATH, then the SDK's optional platform package, then an error that says how to install Claude
-// Code. The release bundle no longer carries the SDK's platform package (Anthropic's
-// all-rights-reserved CLI), so a packaged install depends on the second step.
+// The order in which the adapter finds the Claude CLI: CLAUDE_CODE_EXECUTABLE, then the SDK's
+// optional platform package (npm installs, as upstream), then `claude` on PATH, then an error that
+// says how to install Claude Code. The release bundle carries neither the SDK nor its platform
+// package (Anthropic's all-rights-reserved software), so a packaged install depends on the third.
 
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -33,7 +33,7 @@ describe("resolveClaudeCliPath", () => {
     ).resolves.toEqual({ path: "/custom/claude", source: "env" });
   });
 
-  it("takes claude on PATH before the SDK's platform package", async () => {
+  it("takes the SDK's platform package before claude on PATH", async () => {
     await expect(
       resolveClaudeCliPath({
         env: { PATH: ["/usr/bin", "/opt/bin"].join(delimiter) },
@@ -41,25 +41,25 @@ describe("resolveClaudeCliPath", () => {
         isExecutable: onlyOptBin,
         platform: "linux",
       }),
-    ).resolves.toEqual({ path: join("/opt/bin", "claude"), source: "path" });
+    ).resolves.toEqual({ path: SDK_CLI, source: "sdk" });
   });
 
-  it("falls back to the SDK's platform package when no claude is on PATH", async () => {
+  it("falls back to claude on PATH when the SDK's platform package is absent", async () => {
     await expect(
       resolveClaudeCliPath({
-        env: { PATH: "/usr/bin" },
-        sdkPlatformCli: withSdk,
+        env: { PATH: ["/usr/bin", "/opt/bin"].join(delimiter) },
+        sdkPlatformCli: withoutSdk,
         isExecutable: onlyOptBin,
         platform: "linux",
       }),
-    ).resolves.toEqual({ path: SDK_CLI, source: "sdk" });
+    ).resolves.toEqual({ path: join("/opt/bin", "claude"), source: "path" });
   });
 
   it("an empty CLAUDE_CODE_EXECUTABLE counts as unset", async () => {
     await expect(
       resolveClaudeCliPath({
         env: { CLAUDE_CODE_EXECUTABLE: "", PATH: "/opt/bin" },
-        sdkPlatformCli: withSdk,
+        sdkPlatformCli: withoutSdk,
         isExecutable: onlyOptBin,
         platform: "linux",
       }),

@@ -57,34 +57,35 @@ export interface ClaudeCliLookup {
  * The Claude CLI this adapter spawns, in this order:
  *
  * 1. `CLAUDE_CODE_EXECUTABLE`, as named.
- * 2. `claude` on `PATH` — the Claude Code the user installed as Anthropic publishes it
+ * 2. The SDK's optional platform package (`@anthropic-ai/claude-agent-sdk-<platform>-<arch>`),
+ *    which an npm install fetches from Anthropic's registry — the CLI the SDK was released with,
+ *    as upstream resolves it.
+ * 3. `claude` on `PATH` — the Claude Code the user installed as Anthropic publishes it
  *    (Gentoo's `dev-util/claude-code` puts it at `/opt/bin/claude`; the native installer at
  *    `~/.local/bin/claude`).
- * 3. The SDK's optional platform package (`@anthropic-ai/claude-agent-sdk-<platform>-<arch>`),
- *    which an npm install fetches from Anthropic's registry.
  *
- * Why the system CLI comes before the SDK's: this adapter's release bundle no longer carries the
- * SDK's platform package. That binary is Anthropic's all-rights-reserved Claude Code, and
- * redistributing it in a release asset is not ours to do; Claude Code is to be installed as
- * Anthropic publishes it. An npm install without a `claude` on `PATH` still runs as before.
+ * Why the third step exists: this adapter's release bundle carries neither the SDK nor its
+ * platform package. Both are Anthropic's all-rights-reserved software, not ours to redistribute,
+ * so a packaged install (the bentoo overlay's) has no platform package and runs the Claude Code
+ * installed from Anthropic.
  */
 export async function resolveClaudeCliPath(
   lookup: ClaudeCliLookup,
 ): Promise<{ path: string; source: ClaudeCliSource }> {
   const named = lookup.env.CLAUDE_CODE_EXECUTABLE;
   if (named) return { path: named, source: "env" };
-  const onPath = findClaudeOnPath(lookup.env, lookup.isExecutable, lookup.platform);
-  if (onPath) return { path: onPath, source: "path" };
   const fromSdk = await lookup.sdkPlatformCli();
   if (fromSdk) return { path: fromSdk, source: "sdk" };
+  const onPath = findClaudeOnPath(lookup.env, lookup.isExecutable, lookup.platform);
+  if (onPath) return { path: onPath, source: "path" };
   throw new Error(claudeCliMissingMessage(lookup.platform ?? process.platform));
 }
 
 /** The error when no Claude CLI is found anywhere, naming how to get one. */
 export function claudeCliMissingMessage(platform: ClaudeCliPlatform = process.platform): string {
   return (
-    `Claude Code was not found: no CLAUDE_CODE_EXECUTABLE, no ${claudeCliFileName(platform)} on PATH, ` +
-    `and no @anthropic-ai/claude-agent-sdk platform package for ${platform}-${process.arch}. ` +
+    `Claude Code was not found: no CLAUDE_CODE_EXECUTABLE, no @anthropic-ai/claude-agent-sdk ` +
+    `platform package for ${platform}-${process.arch}, and no ${claudeCliFileName(platform)} on PATH. ` +
     `Install Claude Code as Anthropic publishes it (https://code.claude.com/docs/en/setup; ` +
     `on Gentoo, emerge dev-util/claude-code), or set CLAUDE_CODE_EXECUTABLE to its path.`
   );

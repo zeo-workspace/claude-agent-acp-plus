@@ -91,9 +91,10 @@ jobs:
       - run: npm ci
       - run: npm run build
       # Flat bundle (no top-level dir) consumed by the bentoo overlay ebuild:
-      # dist/ + production node_modules + package.json + README/LICENSE, and never
-      # the Claude CLI: scripts/build-bundle.sh leaves out the SDK's platform
-      # packages (Anthropic's all-rights-reserved binary) and fails if one gets in.
+      # dist/ + production node_modules + package.json + README/LICENSE + sdk-pin.env,
+      # freely licensed code only: scripts/build-bundle.sh leaves out Anthropic's Agent
+      # SDK and Claude CLI (all rights reserved) and fails if either, or any package
+      # outside its license allowlist, gets in.
       - name: Build and upload bundle
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

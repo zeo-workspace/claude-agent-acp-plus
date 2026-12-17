@@ -1992,15 +1992,15 @@ function recoveredToolInput(prefix: string): Record<string, unknown> | undefined
   }
 }
 
-/** The Claude CLI to spawn: `CLAUDE_CODE_EXECUTABLE`, then `claude` on `PATH`, then the SDK's
- *  platform package; see `resolveClaudeCliPath()` for why. */
+/** The Claude CLI to spawn: `CLAUDE_CODE_EXECUTABLE`, then the SDK's platform package, then
+ *  `claude` on `PATH`; see `resolveClaudeCliPath()` for why. */
 export async function claudeCliPath(): Promise<string> {
   return (await resolveClaudeCliPath({ env: process.env, sdkPlatformCli })).path;
 }
 
 /** The SDK's native CLI, a platform-specific optional dependency of
  *  @anthropic-ai/claude-agent-sdk, or undefined when it is not installed (this
- *  adapter's release bundle leaves it out). */
+ *  adapter's release bundle leaves it out, with the SDK itself). */
 async function sdkPlatformCli(): Promise<string | undefined> {
   // Resolve via a require bound to the SDK so nested installs are found even
   // when npm doesn't hoist.
