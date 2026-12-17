@@ -5457,6 +5457,44 @@ describe("stop reason propagation", () => {
     expect(JSON.stringify(updates)).not.toContain("Claude request failed.");
   });
 
+  // Upstream #1818: a 403 is a refused request (a firewall in front of the API,
+  // a gateway's access rule), which a new sign-in does not fix -- unless the
+  // token was revoked, which only Claude Code's text names.
+  it.each([
+    [
+      "Failed to authenticate. API Error: 403 Attention Required! | Cloudflare",
+      { category: "service", actions: ["retry"] },
+    ],
+    [
+      "OAuth token revoked. Please log in again or contact your administrator.",
+      { category: "access", actions: ["login"] },
+    ],
+  ] as const)("reads a 403 with %j as %o", async (result, expected) => {
+    const agent = new ClaudeAcpAgent({ sessionUpdate: async () => {} } as unknown as AcpClient, {
+      log: () => {},
+      error: () => {},
+    });
+    (agent as any).clientCapabilities = airSessionFailureCapabilities;
+    injectSession(agent, [
+      createAssistantError("authentication_failed", result),
+      {
+        ...createResultMessage({
+          subtype: "success",
+          stop_reason: "end_turn",
+          is_error: true,
+          result,
+        }),
+        api_error_status: 403,
+      },
+    ]);
+
+    const response = await agent.prompt({
+      sessionId: "test-session",
+      prompt: [{ type: "text", text: "test" }],
+    });
+    expect(sessionFailureFromResponse(response)).toEqual(expect.objectContaining(expected));
+  });
+
   it("classifies a live synthetic spend limit as exhausted quota", async () => {
     const updates: SessionNotification[] = [];
     const agent = new ClaudeAcpAgent(

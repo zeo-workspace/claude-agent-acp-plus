@@ -30,6 +30,7 @@ export type ClaudeFailureKind =
   | "bad_request"
   | "budget_exhausted"
   | "context_exhausted"
+  | "forbidden"
   | "internal_error"
   | "overloaded"
   | "provider_error"
@@ -105,6 +106,12 @@ const AIR_FAILURE_POLICY: Record<
     category: "access",
     actions: ["login"],
     fallbackTitle: "Sign in to continue using Claude.",
+  },
+  // Upstream #1818: a 403 that signing in again cannot fix (see `isForbidden`).
+  forbidden: {
+    category: "service",
+    actions: ["retry"],
+    fallbackTitle: "The request to Claude was refused.",
   },
   bad_request: {
     category: "request",
@@ -433,11 +440,34 @@ export class SessionFailureController {
   }
 }
 
+/** How a failed request was answered: its HTTP status, and Claude Code's text for the failure. */
+export type FailedResponse = { status?: number | null; text?: string };
+
+/**
+ * Upstream #1818: whether the request was refused for something other than the
+ * sign-in. Claude Code reports `authentication_failed` for a 403 as for a 401,
+ * but a 403 also comes from a firewall in front of the API (Cloudflare's
+ * "Attention Required!" page) or from a gateway's or a cloud provider's access
+ * rules, which refuse the request after a new sign-in too. A new sign-in fixes
+ * only the 403 of a revoked token, which Claude Code's text names ("OAuth token
+ * revoked. Please log in again or contact your administrator.").
+ */
+function isForbidden(
+  errorKind: SDKAssistantMessageError | undefined,
+  { status, text }: FailedResponse,
+): boolean {
+  return (
+    errorKind === "authentication_failed" && status === 403 && !/\brevoked\b/i.test(text ?? "")
+  );
+}
+
 export function providerFailureCategory(
   errorKind?: SDKAssistantMessageError,
   isUsageLimit = false,
+  response: FailedResponse = {},
 ): ClaudeFailureKind {
   if (isUsageLimit) return "quota_exhausted";
+  if (isForbidden(errorKind, response)) return "forbidden";
   switch (errorKind) {
     case "authentication_failed":
     case "oauth_org_not_allowed":

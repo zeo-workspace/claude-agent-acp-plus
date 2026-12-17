@@ -6096,7 +6096,9 @@ export class ClaudeAcpAgent {
                 await publishSessionFailure(
                   message.error_status === null
                     ? "transport_lost"
-                    : providerFailureCategory(message.error),
+                    : providerFailureCategory(message.error, false, {
+                        status: message.error_status,
+                      }),
                   {
                     title,
                     severity: "warning",
@@ -6698,7 +6700,10 @@ export class ClaudeAcpAgent {
                   }
                   if (isFailedResult(message)) {
                     await failActiveWithSessionFailure(
-                      providerFailureCategory(lastAssistantError, lastAssistantWasUsageLimit),
+                      providerFailureCategory(lastAssistantError, lastAssistantWasUsageLimit, {
+                        status: message.api_error_status,
+                        text: message.result,
+                      }),
                       internalErrorForClient(
                         errorKindData(lastAssistantError, turnRateLimit),
                         message.result,
