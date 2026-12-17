@@ -15,7 +15,8 @@ export const EXISTING_TEXT_MAX_BYTES = 1024 * 1024;
  *  `oldText: null`, which a client draws as a new file: every line green and none of the
  *  lines the Write deletes (Zed discussion #47695, real turn 2026-12-15). `null` when the
  *  file is missing, not a regular file, larger than `EXISTING_TEXT_MAX_BYTES`, holds a NUL
- *  byte (binary), or cannot be read — the diff then stays a creation diff, as before. */
+ *  byte (binary), or cannot be read — the diff then stays a creation diff, as before.
+ *  CRLF line endings are returned as LF (upstream #1859). */
 export function readExistingTextFile(filePath: string, cwd?: string): string | null {
   const target = path.isAbsolute(filePath) ? filePath : cwd ? path.resolve(cwd, filePath) : null;
   if (target === null) return null;
@@ -23,7 +24,9 @@ export function readExistingTextFile(filePath: string, cwd?: string): string | n
     const stat = fs.statSync(target);
     if (!stat.isFile() || stat.size > EXISTING_TEXT_MAX_BYTES) return null;
     const text = fs.readFileSync(target, "utf8");
-    return text.includes("\u0000") ? null : text;
+    // Upstream #1859: CRLF is shown as LF, as Claude Code's own approval and the diff
+    // after the Write show it, so only the lines that really differ show as changed.
+    return text.includes("\u0000") ? null : text.replaceAll("\r\n", "\n");
   } catch {
     return null;
   }
