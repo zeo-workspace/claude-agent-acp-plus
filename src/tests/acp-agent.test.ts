@@ -270,7 +270,7 @@ describe("task plan lifecycle", () => {
 
     await agent.prompt({
       sessionId: "test-session",
-      prompt: [{ type: "text", text: "/clear" }],
+      prompt: [{ type: "text", text: "Start over" }],
     });
     await agent.prompt({
       sessionId: "test-session",

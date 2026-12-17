@@ -191,6 +191,7 @@ import {
   type SideQuestionRequest,
   type SideQuestionResult,
 } from "./side-question.js";
+import { refuseTypedClear, typedClearCommand } from "./typed-clear.js";
 import {
   FORK_AT_META_KEY,
   parseRewindRequest,
@@ -3081,6 +3082,10 @@ export class ClaudeAcpAgent {
       return { stopReason: "end_turn" };
     }
 
+    // Upstream #1824: refused before anything reaches Claude Code.
+    const clearRefusal = this.refuseTypedClear(params, session);
+    if (clearRefusal) await clearRefusal;
+
     if (session.autoModeFallbackWarningPending) {
       await this.sessionModes.publishFallbackWarning(params.sessionId, session);
     }
@@ -3508,6 +3513,20 @@ export class ClaudeAcpAgent {
     const report = await fetchHooksListing(session.query as unknown as HooksListingQuery);
     log(report.status);
     return report;
+  }
+
+  /**
+   * Upstream #1824: see typed-clear.ts. Undefined unless the prompt is a typed
+   * clear, so an ordinary prompt reaches its turn without an extra tick.
+   */
+  private refuseTypedClear(params: PromptRequest, session: Session): Promise<void> | undefined {
+    const message = promptToClaude(params);
+    if (!typedClearCommand(message)) return undefined;
+    return refuseTypedClear(
+      message,
+      () => session.query.supportedCommands(),
+      (commands, name) => claudeCodeOffersCommand(commands, session.terminalSlashCommands, name),
+    );
   }
 
   /** Transcript reads and copies for a cut at a turn (fork and rewind). */
@@ -3974,6 +3993,11 @@ export class ClaudeAcpAgent {
     if (session.queryClosed) {
       throw RequestError.internalError(undefined, SESSION_ENDED_MESSAGE);
     }
+
+    // Upstream #1824: before either path, so the detached prompt below never
+    // swallows the refusal into a log line.
+    const clearRefusal = this.refuseTypedClear({ sessionId, prompt: params.prompt }, session);
+    if (clearRefusal) await clearRefusal;
 
     // "A turn is running" = the queue holds an unsettled turn. This covers both
     // the activated turn and one just submitted but not yet echoed/activated,
@@ -12391,6 +12415,27 @@ const HIDDEN_BUILT_IN_COMMANDS: ReadonlySet<string> = new Set([
   "reload-plugins",
 ]);
 
+/** Whether the client is offered `command`: not hidden, and not one the CLI's
+ *  `system`/init tagged terminal-bound. */
+function offeredToClient(command: SlashCommand, terminalCommands: readonly string[] | undefined) {
+  return (
+    !terminalCommands?.includes(command.name) &&
+    !(command.builtin && HIDDEN_BUILT_IN_COMMANDS.has(command.name))
+  );
+}
+
+/** Whether Claude Code offers the client a command named `name` (upstream #1824):
+ *  a user's own `clear` is, Claude Code's hidden built-in one is not. */
+export function claudeCodeOffersCommand(
+  commands: readonly SlashCommand[],
+  terminalCommands: readonly string[] | undefined,
+  name: string,
+): boolean {
+  return commands.some(
+    (command) => command.name === name && offeredToClient(command, terminalCommands),
+  );
+}
+
 export function getAvailableSlashCommands(
   commands: SlashCommand[],
   // Names the CLI tagged terminal-bound on `system`/init (their UX lives in
@@ -12399,11 +12444,7 @@ export function getAvailableSlashCommands(
   terminalCommands?: readonly string[],
 ): AvailableCommand[] {
   const advertised: AvailableCommand[] = commands
-    .filter(
-      (command) =>
-        !terminalCommands?.includes(command.name) &&
-        !(command.builtin && HIDDEN_BUILT_IN_COMMANDS.has(command.name)),
-    )
+    .filter((command) => offeredToClient(command, terminalCommands))
     .map((command) => {
       const input = command.argumentHint
         ? {
