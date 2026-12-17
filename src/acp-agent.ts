@@ -2434,6 +2434,13 @@ export class ClaudeAcpAgent {
    * in the source's mode instead. Consumed by the first open of that id.
    */
   private readonly forkSourceModes = new Map<string, ForkSourceMode>();
+  /**
+   * Upstream #1860: the last load, resume, close or delete of each session that
+   * runs now (see {@link inLifecycleQueue}).
+   */
+  private readonly lifecycleQueue = new Map<string, Promise<void>>();
+  /** Set by {@link dispose}: a session start that ends later registers no session. */
+  private disposed = false;
   private readonly sessionModes: SessionModeManager<Session>;
   gatewayAuthRequest?: GatewayAuthRequest;
   /** Set while ACP overrides the agent's native provider configuration. */
@@ -2697,11 +2704,17 @@ export class ClaudeAcpAgent {
   }
 
   async newSession(params: NewSessionRequest): Promise<NewSessionResponse> {
-    if (this.providerUpdate) await this.providerUpdate;
-    const response = await this.createSession(params, {
-      // Revisit these meta values once we support resume
-      resume: (params._meta as NewSessionMeta | undefined)?.claudeCode?.options?.resume,
-    });
+    const resume = (params._meta as NewSessionMeta | undefined)?.claudeCode?.options?.resume;
+    const open = async () => {
+      if (this.providerUpdate) await this.providerUpdate;
+      // Upstream #1860: the legacy resume answers as `session/resume` does -- it
+      // reuses or replaces a session that is live here, and never starts a
+      // second query beside it.
+      return resume === undefined
+        ? this.createSession(params)
+        : this.getOrCreateSession({ ...params, sessionId: resume });
+    };
+    const response = await (resume === undefined ? open() : this.inLifecycleQueue(resume, open));
     // Needs to happen after we return the session
     setTimeout(() => {
       this.sendAvailableCommandsUpdate(response.sessionId);
@@ -2752,8 +2765,10 @@ export class ClaudeAcpAgent {
 
   async resumeSession(params: ResumeSessionRequest): Promise<ResumeSessionResponse> {
     this.refuseChildSession(params.sessionId, "lifecycle");
-    if (this.providerUpdate) await this.providerUpdate;
-    const result = await this.getOrCreateSession(params);
+    const result = await this.inLifecycleQueue(params.sessionId, async () => {
+      if (this.providerUpdate) await this.providerUpdate;
+      return this.getOrCreateSession(params);
+    });
     await this.restoreChildSessions(params.sessionId);
 
     // Needs to happen after we return the session
@@ -2765,13 +2780,16 @@ export class ClaudeAcpAgent {
 
   async loadSession(params: LoadSessionRequest): Promise<LoadSessionResponse> {
     this.refuseChildSession(params.sessionId, "lifecycle");
-    if (this.providerUpdate) await this.providerUpdate;
-    const timing = debugSessionTiming(this.logger, "load", params.sessionId);
-    const result = await this.getOrCreateSession(params);
-    timing.phase("get-or-create");
+    const result = await this.inLifecycleQueue(params.sessionId, async () => {
+      if (this.providerUpdate) await this.providerUpdate;
+      const timing = debugSessionTiming(this.logger, "load", params.sessionId);
+      const created = await this.getOrCreateSession(params);
+      timing.phase("get-or-create");
 
-    await this.replaySessionHistory(params.sessionId);
-    timing.phase("replay-history");
+      await this.replaySessionHistory(params.sessionId);
+      timing.phase("replay-history");
+      return created;
+    });
 
     // Send available commands after replay so it doesn't interleave with history
     setTimeout(() => {
@@ -8109,27 +8127,55 @@ export class ClaudeAcpAgent {
 
   /** Tear down all active sessions. Called when the ACP connection closes. */
   async dispose(): Promise<void> {
+    this.disposed = true;
     await Promise.all(Object.keys(this.sessions).map((id) => this.teardownSession(id)));
+  }
+
+  /**
+   * Upstream #1860: runs `request`, which starts or ends the query of
+   * `sessionId`, after the last such request of the session ends -- a load, a
+   * resume (the legacy `session/new` one too), a close or a delete. A second
+   * load then finds the session of the first and starts no second Claude Code
+   * process, and a close ends the session a running load starts. The mark is
+   * set before the first `await`.
+   */
+  private inLifecycleQueue<T>(sessionId: string, request: () => Promise<T>): Promise<T> {
+    const previous = this.lifecycleQueue.get(sessionId);
+    const run = previous ? previous.then(request) : request();
+    const settled = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.lifecycleQueue.set(sessionId, settled);
+    void settled.then(() => {
+      if (this.lifecycleQueue.get(sessionId) === settled) this.lifecycleQueue.delete(sessionId);
+    });
+    return run;
   }
 
   async closeSession(params: CloseSessionRequest): Promise<CloseSessionResponse> {
     this.refuseChildSession(params.sessionId, "lifecycle");
-    if (!this.sessions[params.sessionId]) {
-      throw new Error("Session not found");
-    }
-    await this.teardownSession(params.sessionId);
+    await this.inLifecycleQueue(params.sessionId, async () => {
+      if (!this.sessions[params.sessionId]) {
+        throw new Error("Session not found");
+      }
+      await this.teardownSession(params.sessionId);
+    });
     return {};
   }
 
   async deleteSession(params: DeleteSessionRequest): Promise<DeleteSessionResponse> {
-    // Tear down any active in-memory state first so the on-disk file isn't
-    // recreated by an outstanding query writing to it.
-    if (this.sessions[params.sessionId]) {
-      await this.teardownSession(params.sessionId);
-    }
-    // A never-prompted, unknown or non-UUID session has no transcript, and
-    // deleting it succeeds (upstream #1351); any other SDK failure still fails.
-    await deleteSessionIfStored(params.sessionId, deleteSession);
+    this.forkSourceModes.delete(params.sessionId);
+    await this.inLifecycleQueue(params.sessionId, async () => {
+      // Tear down any active in-memory state first so the on-disk file isn't
+      // recreated by an outstanding query writing to it.
+      if (this.sessions[params.sessionId]) {
+        await this.teardownSession(params.sessionId);
+      }
+      // A never-prompted, unknown or non-UUID session has no transcript, and
+      // deleting it succeeds (upstream #1351); any other SDK failure still fails.
+      await deleteSessionIfStored(params.sessionId, deleteSession);
+    });
     return {};
   }
 
@@ -10937,6 +10983,16 @@ export class ClaudeAcpAgent {
         ? { size: resumedContextWindow, authoritative: true }
         : immediateContextWindow(providerCacheKey, models.currentModelId, catalogModelInfo);
 
+    // Upstream #1860: a start that ends after `dispose()` closes its query
+    // instead of registering a session nothing would ever close.
+    if (this.disposed) {
+      try {
+        q.close();
+      } catch (closeError) {
+        this.logger.error(`Failed to close a query that started after dispose: ${closeError}`);
+      }
+      throw RequestError.internalError(undefined, SESSION_ENDED_MESSAGE);
+    }
     this.sessions[sessionId] = {
       query: q,
       input: input,
