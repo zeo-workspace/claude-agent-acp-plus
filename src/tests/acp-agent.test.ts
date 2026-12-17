@@ -2829,6 +2829,69 @@ describe("permission request cancellation", () => {
     });
   });
 
+  // SDK 0.3.347 / CLI 2.1.347 (breaking): read-only or acceptEdits Bash with `$`, brackets,
+  // comments, assignments, newlines or non-ASCII letters goes to `canUseTool`; CLI 2.1.349 asks
+  // before `git status`/`diff`/`log` outside auto mode. Plus must relay each as an ordinary
+  // permission request, in every mode, and hand the client's answer back unchanged.
+  describe("read-only Bash that Claude Code 2.1.347+ asks about", () => {
+    const commands = [
+      "git status",
+      "git diff --stat",
+      "git log -1 --oneline",
+      'ls "$HOME"',
+      "cat notes.txt # the notes",
+      "X=1 printenv X",
+      "echo [a-z]*",
+      "ls\npwd",
+      "cat café.txt",
+    ];
+    function setup(mode: string, optionKind: "allow_once" | "reject_once") {
+      const requests: RequestPermissionRequest[] = [];
+      const mockClient = {
+        sessionUpdate: async () => {},
+        requestPermission: async (params: RequestPermissionRequest) => {
+          requests.push(params);
+          const option = params.options.find((o) => o.kind === optionKind)!;
+          return { outcome: { outcome: "selected", optionId: option.optionId } };
+        },
+      } as unknown as AcpClient;
+      const agent = new ClaudeAcpAgent(mockClient, { log: () => {}, error: () => {} });
+      const session = injectSession(agent, "session-1");
+      session.modes = { currentModeId: mode, availableModes: [] };
+      session.emittedToolCalls.add("tool-1");
+      const ask = (command: string) =>
+        agent.canUseTool("session-1")("Bash", { command }, {
+          signal: new AbortController().signal,
+          suggestions: [],
+          toolUseID: "tool-1",
+        } as any);
+      return { requests, ask };
+    }
+
+    it.each(["default", "acceptEdits", "plan"])(
+      "asks the client in %s mode and runs the command once allowed",
+      async (mode) => {
+        const { requests, ask } = setup(mode, "allow_once");
+        for (const command of commands) {
+          await expect(ask(command)).resolves.toMatchObject({
+            behavior: "allow",
+            updatedInput: { command },
+          });
+        }
+        expect(requests).toHaveLength(commands.length);
+        expect(requests.map((r) => (r.toolCall.rawInput as { command: string }).command)).toEqual(
+          commands,
+        );
+      },
+    );
+
+    it("denies the command when the client rejects it", async () => {
+      const { requests, ask } = setup("default", "reject_once");
+      await expect(ask("git status")).resolves.toMatchObject({ behavior: "deny" });
+      expect(requests).toHaveLength(1);
+    });
+  });
+
   // Upstream #1466: a cancelled outcome denies background work instead of aborting it.
   describe("a cancelled outcome", () => {
     function setup() {
