@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.44.1](https://github.com/zeo-workspace/claude-agent-acp-plus/compare/v0.44.0...v0.44.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **release:** keep npm's install summary off the bundle path on stdout ([#290](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/290)) ([aa88347](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/aa883477126f053f3a9889eaef9f5db1aed1b84e))
+
 ## [0.44.0](https://github.com/zeo-workspace/claude-agent-acp-plus/compare/v0.43.1...v0.44.0) (2026-12-17)
 
 
