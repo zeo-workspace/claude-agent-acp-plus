@@ -131,6 +131,28 @@ describe("session cursors on ACP v1", () => {
 
   const cursorUpdates = () => updates.filter((u) => u.sessionUpdate === "cursor_update");
 
+  describe("initialize", () => {
+    async function capabilityMeta(clientCapabilities: Record<string, unknown>) {
+      const { ClaudeAcpAgent } = await import("../acp-agent.js");
+      const agent = new ClaudeAcpAgent({} as unknown as AcpClient, {
+        log: () => {},
+        error: () => {},
+      });
+      const response = await agent.initialize({ protocolVersion: 1, clientCapabilities } as any);
+      return response.agentCapabilities?._meta ?? {};
+    }
+
+    it("advertises _claude/restoreFiles to a client that declared session.cursors", async () => {
+      // A client knows the restore exists before any cursor arrives.
+      expect(await capabilityMeta({ session: { cursors: {} } })).toMatchObject(RESTORE_META);
+    });
+
+    it("does not advertise _claude/restoreFiles to a client without cursors", async () => {
+      // Without cursors no cursorId exists to address a restore with.
+      expect(await capabilityMeta({})).not.toHaveProperty(["_claude/restoreFiles"]);
+    });
+  });
+
   describe("a replay", () => {
     it("announces a cursor before each user message but the first, and the end cursor", async () => {
       await loaded();

@@ -306,6 +306,7 @@ import {
   LastReportedEntity,
   lastEntryOf,
   promptGetsCursor,
+  RESTORE_FILES_CAPABILITY_VERSION,
   RESTORE_FILES_METHOD,
   withEntityTracking,
 } from "./session-cursors.js";
@@ -2716,6 +2717,11 @@ export class ClaudeAcpAgent {
           [REWIND_CAPABILITY_KEY]: { version: REWIND_CAPABILITY_VERSION },
           [CONTEXT_USAGE_CAPABILITY_KEY]: { version: CONTEXT_USAGE_CAPABILITY_VERSION },
           [HOOKS_LISTING_CAPABILITY_KEY]: { version: HOOKS_LISTING_CAPABILITY_VERSION },
+          // Only a client with cursors can address a restore (it takes a
+          // cursorId); announced here so it knows before any cursor arrives.
+          ...(this.supportsCursors()
+            ? { [RESTORE_FILES_METHOD]: { version: RESTORE_FILES_CAPABILITY_VERSION } }
+            : {}),
         },
         promptCapabilities: {
           image: true,
