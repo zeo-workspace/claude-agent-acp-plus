@@ -11000,6 +11000,16 @@ export class ClaudeAcpAgent {
       options,
     });
 
+    // A resume reads its transcript while the CLI initializes: the model it
+    // records names the row `aliasResumedModelRow` relabels below, and the same
+    // read later answers `readResumedLiveModel`, so the file is read once.
+    // `readResumedSession` never rejects, so an initialization failure leaves
+    // no unhandled rejection behind.
+    const resumedTranscript =
+      creationOpts.resume !== undefined
+        ? readResumedSession(creationOpts.resume, this.logger)
+        : undefined;
+
     let initializationResult;
     try {
       initializationResult = await q.initializationResult();
@@ -11058,18 +11068,23 @@ export class ClaudeAcpAgent {
     // consistent with what the user configured.
     const settingsAvailableModels = settingsManager.getSettings().availableModels;
     const settingsModelOverrides = settingsManager.getSettings().modelOverrides;
+    // Upstream #1548: a session resumed on a Fable model gets that row from the
+    // CLI under its full id (`claude-fable-5-1` in the report, `claude-fable-5-2`
+    // in the live probe), with no `fable` row, while a new session lists it as
+    // `fable`. Relabel it before every list below is built, so new and resumed
+    // sessions offer the same value and a client's saved choice holds.
+    const sdkModels = aliasResumedModelRow(
+      initializationResult.models,
+      (await resumedTranscript)?.model,
+    );
     // The CATALOG: allowlist-applied (when configured) but deprecation-
     // UNfiltered. Preference resolution (`resolveModelPreference`) and
     // capability lookups read this list, so a persisted preference pointing at
     // a deprecated model keeps resolving with full capabilities (R4.3 — the
     // deprecation filter is visibility-only, never a forced migration).
     const catalogModels = Array.isArray(settingsAvailableModels)
-      ? buildAllowlistedModels(
-          initializationResult.models,
-          settingsAvailableModels,
-          settingsModelOverrides,
-        )
-      : initializationResult.models;
+      ? buildAllowlistedModels(sdkModels, settingsAvailableModels, settingsModelOverrides)
+      : sdkModels;
     // The PICKER list: same pipeline plus the deprecation visibility filter
     // (R4.2). With an allowlist this goes through the exported boundary
     // `applyAvailableModelsAllowlist` (the filter lives inside it — pinned by
@@ -11083,15 +11098,12 @@ export class ClaudeAcpAgent {
     // that helper's doc).
     const allowedModels = Array.isArray(settingsAvailableModels)
       ? applyAvailableModelsAllowlist(
-          initializationResult.models,
+          sdkModels,
           settingsAvailableModels,
           settingsModelOverrides,
           this.logger,
         )
-      : hideSupersededModels(
-          hideDeprecatedModels(initializationResult.models, this.logger),
-          this.logger,
-        );
+      : hideSupersededModels(hideDeprecatedModels(sdkModels, this.logger), this.logger);
 
     const {
       modelState: models,
@@ -11101,12 +11113,13 @@ export class ClaudeAcpAgent {
       q,
       catalogModels,
       allowedModels,
-      initializationResult.models,
+      sdkModels,
       settingsManager,
       this.logger,
       creationOpts.resume !== undefined,
       creationOpts.resume,
       creationOpts.resume === undefined ? await readAppliedModel(q) : undefined,
+      resumedTranscript,
     );
 
     // Resolve the current model's capabilities separately from the stable
@@ -11122,7 +11135,7 @@ export class ClaudeAcpAgent {
     const catalogModelInfo = catalogModels.find((m) => m.value === models.currentModelId);
     const fallbackModelInfo = catalogModelInfo
       ? undefined
-      : (resolveModelPreference(initializationResult.models, models.currentModelId) ?? undefined);
+      : (resolveModelPreference(sdkModels, models.currentModelId) ?? undefined);
     const currentModelInfo = catalogModelInfo ?? fallbackModelInfo;
     // Register the fallback-resolved capabilities under the verbatim live id
     // so every modelInfos consumer (buildConfigOptions' effort lookup, later
@@ -12211,6 +12224,73 @@ export function matchResumedModel(models: ModelInfo[], liveModel: string): Model
   );
 }
 
+/** The model families whose bare name the CLI lists as an alias row. */
+const MODEL_FAMILY_ALIASES: ReadonlySet<string> = new Set(["opus", "sonnet", "haiku", "fable"]);
+
+/** The family and version of a `claude-<family>-<major>[-<minor>]` id:
+ *  `claude-fable-5-1` is fable 5.1, `claude-haiku-4-5-20251001` haiku 4.5. */
+function familyVersionOf(id: string): { family: string; major: number; minor: number } | null {
+  const match = id.toLowerCase().match(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?![\d.])/);
+  if (!match) return null;
+  return { family: match[1], major: Number(match[2]), minor: Number(match[3] ?? 0) };
+}
+
+/**
+ * Give the family alias back to the row the CLI lists under a resumed
+ * session's model id (upstream #1548, parity round 28, item 221).
+ *
+ * The CLI lists its newest Fable as `fable`, but when it resumes a session that
+ * ran it, it lists the same row under the full id and has no `fable` row. The
+ * report named Fable 5.1 (`claude-fable-5-1`); the live probe of 2026-12-17 ran
+ * Fable 5.2 (`claude-fable-5-2`). The rule below reads the family, not a
+ * version, so it covers both.
+ * Clients store the option value as the session's choice (Zeo's 0036 does), so
+ * a value saved in a new session would not be offered by a resumed one, and the
+ * reverse.
+ *
+ * A row gets its family's alias as its value when its `value` is
+ * `resumedModel`, equals its own `resolvedModel` and has no context hint, no
+ * row has that alias, and no row of the family has a newer version (an alias
+ * runs its family's newest model). Every other row is returned as it is.
+ *
+ * The CLI lists a row the same way when `ANTHROPIC_MODEL` or `settings.model`
+ * pins `claude-fable-5-1`. Those rows keep the pinned id: relabelling them
+ * would move the user's pinned version to a newer Fable once one ships.
+ */
+export function aliasResumedModelRow(
+  models: ModelInfo[],
+  resumedModel: string | undefined,
+): ModelInfo[] {
+  if (resumedModel === undefined) return models;
+  const resumed = canonicalizeModelId(resumedModel);
+  const values = new Set(models.map((model) => model.value));
+  const versions = models.flatMap((model) => {
+    const version = familyVersionOf(model.resolvedModel ?? model.value);
+    return version ? [version] : [];
+  });
+  return models.map((model) => {
+    const version = familyVersionOf(model.value);
+    if (
+      version === null ||
+      !MODEL_FAMILY_ALIASES.has(version.family) ||
+      values.has(version.family) ||
+      model.resolvedModel !== model.value ||
+      contextHintOf(model.value) !== null ||
+      canonicalizeModelId(model.value) !== resumed ||
+      versions.some(
+        (other) =>
+          other.family === version.family &&
+          (other.major > version.major ||
+            (other.major === version.major && other.minor > version.minor)),
+      )
+    ) {
+      return model;
+    }
+    values.add(version.family);
+    return { ...model, value: version.family };
+  });
+}
+
 function resolveSettingsModel(
   models: ModelInfo[],
   settingsModel: unknown,
@@ -12422,6 +12502,8 @@ async function readResumedLiveModel(
   models: ModelInfo[],
   logger: Logger,
   sessionId?: string,
+  /** The transcript read the caller already started, if any. */
+  transcriptRead?: Promise<ResumedSessionSnapshot>,
 ): Promise<{
   model: ModelInfo | null;
   contextWindow: number | null;
@@ -12446,7 +12528,10 @@ async function readResumedLiveModel(
   // later, which is a UX decision backed by a measurement nobody has taken;
   // the `SessionTiming` phases below are what that measurement would read.
   const [transcript, usageResult] = await Promise.allSettled([
-    sessionId ? readResumedSession(sessionId, logger) : Promise.resolve<ResumedSessionSnapshot>({}),
+    transcriptRead ??
+      (sessionId
+        ? readResumedSession(sessionId, logger)
+        : Promise.resolve<ResumedSessionSnapshot>({})),
     query.getContextUsage(),
   ]);
 
@@ -12521,6 +12606,9 @@ async function getAvailableModels(
   resumedSessionId?: string,
   /** Upstream #1832: the model Claude Code says it runs (`applied.model`). */
   appliedModel?: string,
+  /** The resumed transcript, already being read by `createSession`; reused so
+   *  the file is not read twice. */
+  resumedTranscript?: Promise<ResumedSessionSnapshot>,
 ): Promise<{
   modelState: SessionModelState;
   resumedContextWindow: number | null;
@@ -12580,7 +12668,13 @@ async function getAvailableModels(
   // the SDK is already running this model, and pushing a picker alias back
   // (e.g. "opus[1m]") could change the live model rather than describe it.
   if (resolvedFromInput === undefined && isResumedSession) {
-    const live = await readResumedLiveModel(query, models, logger, resumedSessionId);
+    const live = await readResumedLiveModel(
+      query,
+      models,
+      logger,
+      resumedSessionId,
+      resumedTranscript,
+    );
     currentModel = live.model ?? currentModel;
     resumedContextWindow = live.contextWindow;
     resumedContextUsedTokens = live.contextUsedTokens;
@@ -12635,7 +12729,13 @@ async function getAvailableModels(
       // pin the session isn't running.
       if (!isResumedSession) throw error;
       logger.error(`Failed to re-assert model "${currentModel.value}" on resume:`, error);
-      const live = await readResumedLiveModel(query, models, logger, resumedSessionId);
+      const live = await readResumedLiveModel(
+        query,
+        models,
+        logger,
+        resumedSessionId,
+        resumedTranscript,
+      );
       currentModel = live.model ?? currentModel;
       resumedContextWindow = live.contextWindow;
       resumedContextUsedTokens = live.contextUsedTokens;
@@ -12651,7 +12751,13 @@ async function getAvailableModels(
   // occupancy are taken — the model is the pin, already applied. Still one
   // control request on the load path, as the unpinned resume makes.
   if (isResumedSession && !resumedLiveRead) {
-    const live = await readResumedLiveModel(query, models, logger, resumedSessionId);
+    const live = await readResumedLiveModel(
+      query,
+      models,
+      logger,
+      resumedSessionId,
+      resumedTranscript,
+    );
     resumedContextWindow = live.contextWindow;
     resumedContextUsedTokens = live.contextUsedTokens;
   }
