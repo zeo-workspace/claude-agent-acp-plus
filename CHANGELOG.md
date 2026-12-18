@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.44.2](https://github.com/zeo-workspace/claude-agent-acp-plus/compare/v0.44.1...v0.44.2) (2026-12-18)
+
+
+### Bug Fixes
+
+* list a resumed Fable session's model as `fable` (upstream [#1548](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/1548)) ([#293](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/293)) ([aced0ad](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/aced0ad122e3f877a4e2e65f2e556f410b9cba87))
+
 ## [0.44.1](https://github.com/zeo-workspace/claude-agent-acp-plus/compare/v0.44.0...v0.44.1) (2026-12-17)
 
 
