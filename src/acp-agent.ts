@@ -11068,10 +11068,11 @@ export class ClaudeAcpAgent {
     // consistent with what the user configured.
     const settingsAvailableModels = settingsManager.getSettings().availableModels;
     const settingsModelOverrides = settingsManager.getSettings().modelOverrides;
-    // Upstream #1548: a session resumed on Fable 5.1 gets that row from the CLI
-    // as `claude-fable-5-1`, with no `fable` row, while a new session lists it
-    // as `fable`. Relabel it before every list below is built, so new and
-    // resumed sessions offer the same value and a client's saved choice holds.
+    // Upstream #1548: a session resumed on a Fable model gets that row from the
+    // CLI under its full id (`claude-fable-5-1` in the report, `claude-fable-5-2`
+    // in the live probe), with no `fable` row, while a new session lists it as
+    // `fable`. Relabel it before every list below is built, so new and resumed
+    // sessions offer the same value and a client's saved choice holds.
     const sdkModels = aliasResumedModelRow(
       initializationResult.models,
       (await resumedTranscript)?.model,
@@ -12238,8 +12239,11 @@ function familyVersionOf(id: string): { family: string; major: number; minor: nu
  * Give the family alias back to the row the CLI lists under a resumed
  * session's model id (upstream #1548, parity round 28, item 221).
  *
- * The CLI lists Fable 5.1 as `fable`, but when it resumes a session that ran
- * Fable 5.1 it lists the same row as `claude-fable-5-1` and has no `fable` row.
+ * The CLI lists its newest Fable as `fable`, but when it resumes a session that
+ * ran it, it lists the same row under the full id and has no `fable` row. The
+ * report named Fable 5.1 (`claude-fable-5-1`); the live probe of 2026-12-17 ran
+ * Fable 5.2 (`claude-fable-5-2`). The rule below reads the family, not a
+ * version, so it covers both.
  * Clients store the option value as the session's choice (Zeo's 0036 does), so
  * a value saved in a new session would not be offered by a resumed one, and the
  * reverse.
