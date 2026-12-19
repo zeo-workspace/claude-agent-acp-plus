@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.44.3](https://github.com/zeo-workspace/claude-agent-acp-plus/compare/v0.44.2...v0.44.3) (2026-12-19)
+
+
+### Miscellaneous Chores
+
+* **deps:** bump the minor group across 1 directory with 6 updates ([#292](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/292)) ([5c09805](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/5c09805d44960ffbcdf3bfcd7b31aa8f6e8194f2))
+
 ## [0.44.2](https://github.com/zeo-workspace/claude-agent-acp-plus/compare/v0.44.1...v0.44.2) (2026-12-18)
 
 
