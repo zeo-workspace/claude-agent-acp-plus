@@ -3928,7 +3928,10 @@ export class ClaudeAcpAgent {
           `Cursor ${params.cursorId} is not a position of session ${sessionId}`,
         );
       }
-      const result = await restoreFilesAt((at) => session.query.rewindFiles(at), uuid);
+      const result = await restoreFilesAt(
+        (at, options) => session.query.rewindFiles(at, options),
+        uuid,
+      );
       log(result.status);
       return result;
     } finally {

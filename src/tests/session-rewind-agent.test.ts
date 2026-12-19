@@ -439,8 +439,8 @@ describe("_claude/restoreFiles followed by session/rewind", () => {
   it("restores on the query that holds the dropped prompt's checkpoint, then cuts", async () => {
     const { c, s, session, sent, rewind } = await liveSession(REWIND, 3);
     const calls: string[] = [];
-    session.query.rewindFiles = vi.fn(async (uuid: string) => {
-      calls.push(`old:${uuid}`);
+    session.query.rewindFiles = vi.fn(async (uuid: string, options?: { dryRun?: boolean }) => {
+      if (!options?.dryRun) calls.push(`old:${uuid}`);
       return restored;
     });
 
@@ -458,8 +458,8 @@ describe("_claude/restoreFiles followed by session/rewind", () => {
 
     // After the cut, a restore goes to the query that resumed at the cut: for
     // a cursor that survived it, whatever Claude Code restored on resume.
-    session.query.rewindFiles = vi.fn(async (uuid: string) => {
-      calls.push(`new:${uuid}`);
+    session.query.rewindFiles = vi.fn(async (uuid: string, options?: { dryRun?: boolean }) => {
+      if (!options?.dryRun) calls.push(`new:${uuid}`);
       return restored;
     });
     await c.agent.restoreFiles({ sessionId: s.sessionId, cursorId: `before:${sent[1]}` });
@@ -484,8 +484,10 @@ describe("_claude/restoreFiles followed by session/rewind", () => {
   it("refuses a rewind while a file restore runs, and a restore while a rewind runs", async () => {
     const { c, s, session, sent, rewind } = await liveSession(REWIND, 3);
     let finishRestore: ((result: typeof restored) => void) | undefined;
-    session.query.rewindFiles = vi.fn(
-      () => new Promise<typeof restored>((resolve) => (finishRestore = resolve)),
+    session.query.rewindFiles = vi.fn(async (_uuid: string, options?: { dryRun?: boolean }) =>
+      options?.dryRun
+        ? restored
+        : new Promise<typeof restored>((resolve) => (finishRestore = resolve)),
     );
     const restoring = c.agent.restoreFiles({
       sessionId: s.sessionId,
