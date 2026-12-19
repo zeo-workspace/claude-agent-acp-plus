@@ -37,7 +37,7 @@ export type RewindResult =
   | { status: "failed"; stage: "files"; message: string }
   | { status: "failed"; stage: "conversation"; message: string; filesRestored: boolean };
 
-/** What `rewindSession` needs from the adapter and the SDK. */
+/** What `rewindByFork` needs from the adapter and the SDK. */
 export type RewindDepsV2 = {
   readTranscript: () => Promise<TranscriptRow[]>;
   messageIdToUuid: ReadonlyMap<string, string>;
@@ -70,7 +70,7 @@ export function parseRewindRequest(params: unknown): RewindRequest {
 }
 
 /** Rewind one session; the caller has already checked it is idle. */
-export async function rewindSession(
+export async function rewindByFork(
   deps: RewindDepsV2,
   request: Pick<RewindRequest, "at" | "restoreFiles">,
 ): Promise<RewindResult> {

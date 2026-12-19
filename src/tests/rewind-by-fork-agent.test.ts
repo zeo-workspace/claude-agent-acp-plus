@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as sdk from "@anthropic-ai/claude-agent-sdk";
 import { ClaudeAcpAgent, type AcpClient } from "../acp-agent.js";
-import { FORK_AT_META_KEY, REWIND_CAPABILITY_KEY } from "../session-rewind.js";
+import { FORK_AT_META_KEY, REWIND_CAPABILITY_KEY } from "../rewind-by-fork.js";
 import { mockSessionState } from "./session-doubles.js";
 
 vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => {

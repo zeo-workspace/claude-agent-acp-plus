@@ -3,10 +3,10 @@ import {
   parseRewindRequest,
   planFork,
   REWIND_METHOD,
-  rewindSession,
+  rewindByFork,
   type ForkDeps as PlanForkDeps,
   type RewindDepsV2,
-} from "../session-rewind.js";
+} from "../rewind-by-fork.js";
 import type { TranscriptRow } from "../turn-cut.js";
 
 type ForkDeps = RewindDepsV2 & Pick<PlanForkDeps, "forkWholeTranscript">;
@@ -38,10 +38,10 @@ function deps(overrides: Partial<ForkDeps> = {}): ForkDeps {
   };
 }
 
-describe("rewindSession", () => {
+describe("rewindByFork", () => {
   it("restores files to the next prompt, then forks the transcript at the cut", async () => {
     const d = deps();
-    const result = await rewindSession(d, { at: { turn: 1 }, restoreFiles: true });
+    const result = await rewindByFork(d, { at: { turn: 1 }, restoreFiles: true });
     expect(result).toEqual({
       status: "rewound",
       sessionId: "forked-session",
@@ -54,7 +54,7 @@ describe("rewindSession", () => {
 
   it("leaves files alone when not asked", async () => {
     const d = deps();
-    const result = await rewindSession(d, { at: { turn: 1 }, restoreFiles: false });
+    const result = await rewindByFork(d, { at: { turn: 1 }, restoreFiles: false });
     expect(result).toMatchObject({ status: "rewound", filesRestored: false });
     expect(d.rewindFiles).not.toHaveBeenCalled();
   });
@@ -63,14 +63,14 @@ describe("rewindSession", () => {
     const d = deps({
       rewindFiles: vi.fn(async () => ({ canRewind: false, error: "no checkpoint" })),
     });
-    const result = await rewindSession(d, { at: { turn: 1 }, restoreFiles: true });
+    const result = await rewindByFork(d, { at: { turn: 1 }, restoreFiles: true });
     expect(result).toEqual({ status: "failed", stage: "files", message: "no checkpoint" });
     expect(d.forkTranscript).not.toHaveBeenCalled();
   });
 
   it("reports a fork failure after the files were restored", async () => {
     const d = deps({ forkTranscript: vi.fn(async () => Promise.reject(new Error("disk full"))) });
-    const result = await rewindSession(d, { at: { turn: 1 }, restoreFiles: true });
+    const result = await rewindByFork(d, { at: { turn: 1 }, restoreFiles: true });
     expect(result).toEqual({
       status: "failed",
       stage: "conversation",
@@ -81,7 +81,7 @@ describe("rewindSession", () => {
 
   it("has nothing to rewind at the last turn", async () => {
     const d = deps();
-    expect(await rewindSession(d, { at: { turn: 2 }, restoreFiles: true })).toEqual({
+    expect(await rewindByFork(d, { at: { turn: 2 }, restoreFiles: true })).toEqual({
       status: "nothing_to_rewind",
     });
     expect(d.rewindFiles).not.toHaveBeenCalled();
@@ -89,9 +89,9 @@ describe("rewindSession", () => {
   });
 
   it("reports an unknown message id as not found", async () => {
-    expect(
-      await rewindSession(deps(), { at: { messageId: "msg_x" }, restoreFiles: false }),
-    ).toEqual({ status: "not_found" });
+    expect(await rewindByFork(deps(), { at: { messageId: "msg_x" }, restoreFiles: false })).toEqual(
+      { status: "not_found" },
+    );
   });
 });
 

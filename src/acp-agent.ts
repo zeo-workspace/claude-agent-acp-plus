@@ -202,10 +202,10 @@ import {
   REWIND_CAPABILITY_KEY,
   REWIND_CAPABILITY_VERSION,
   REWIND_METHOD,
-  rewindSession,
+  rewindByFork,
   type RewindRequest,
   type RewindResult,
-} from "./session-rewind.js";
+} from "./rewind-by-fork.js";
 import { parseCutAt, type TranscriptRow } from "./turn-cut.js";
 import {
   HOOKS_LISTING_CAPABILITY_KEY,
@@ -3664,7 +3664,7 @@ export class ClaudeAcpAgent {
 
   /**
    * `_claude/rewind`: take the session back to the end of a turn, files
-   * optionally included (see session-rewind.ts). Refused as `busy` while a turn
+   * optionally included (see rewind-by-fork.ts). Refused as `busy` while a turn
    * is active or queued, or another rewind runs — the same idleness rule as
    * `/rewind`, for the same reason: never restore files under a running edit.
    * The answer names a NEW session holding the kept turns; this session is
@@ -3690,7 +3690,7 @@ export class ClaudeAcpAgent {
     }
     session.rewindInFlight = true;
     try {
-      const result = await rewindSession(
+      const result = await rewindByFork(
         {
           ...this.sessionCutDeps(sessionId),
           rewindFiles: (uuid) => session.query.rewindFiles(uuid),
