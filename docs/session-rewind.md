@@ -24,7 +24,7 @@ has no ACP v2 surface, and upstream's AIR `_session/rewind` extension is not por
 {
   "sessionUpdate": "cursor_update",
   "cursorId": "before:<uuid>",
-  "position": { "type": "agent_message", "messageId": "…", "position": "after" },
+  "anchor": { "type": "agent_message", "messageId": "…", "position": "after" },
   "capabilities": {
     "fork": { "_meta": { "_claude/restoreFiles": { "version": 1 } } },
     "rewind": {}
