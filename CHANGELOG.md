@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.45.0](https://github.com/zeo-workspace/claude-agent-acp-plus/compare/v0.44.2...v0.45.0) (2026-12-19)
+
+
+### Features
+
+* rewind a session in place with session/rewind (upstream [#1848](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/1848), [#1853](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/1853)) ([53f5459](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/53f5459a6e7e59e8fcec4e57adf3b5854d7918bc))
+
+
+### Bug Fixes
+
+* _claude/restoreFiles refuses a cursor the conversation no longer has ([1a0bbef](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/1a0bbef96255f106a92fa4b3d65f8b650edcdc8d))
+* _claude/restoreFiles reports the files it changed ([e1e18c4](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/e1e18c435b0c4554311855c4979fcc711670231f))
+
+
+### Code Refactoring
+
+* rename the rewind-by-fork module to free session-rewind.ts ([1d6a929](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/1d6a929f6f5c57d7d708784430217eb10860737b))
+
+
+### Miscellaneous Chores
+
+* **deps:** bump the minor group across 1 directory with 6 updates ([#292](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/292)) ([5c09805](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/5c09805d44960ffbcdf3bfcd7b31aa8f6e8194f2))
+
+
+### Documentation
+
+* the cursor example names `anchor`, as the code and the schema do ([af21f61](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/af21f617da069898e144f37bb392fd6636cc281d))
+
 ## [0.44.2](https://github.com/zeo-workspace/claude-agent-acp-plus/compare/v0.44.1...v0.44.2) (2026-12-18)
 
 
