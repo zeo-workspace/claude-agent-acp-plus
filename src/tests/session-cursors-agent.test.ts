@@ -263,7 +263,7 @@ describe("session cursors on ACP v1", () => {
 
       const result = await agent.restoreFiles({ sessionId, cursorId: "before:p2" });
 
-      expect(rewindFiles).toHaveBeenCalledWith("p2");
+      expect(rewindFiles).toHaveBeenLastCalledWith("p2", undefined);
       expect(result).toEqual({
         status: "restored",
         filesChanged: ["src/a.ts"],
@@ -271,6 +271,39 @@ describe("session cursors on ACP v1", () => {
         deletions: 5,
         skippedForFailedBackup: 1,
       });
+    });
+
+    it("names the files from a dry run, as Claude Code's answer to a restore does not", async () => {
+      const { agent, sessionId } = await loaded();
+      // The two answers as CLI 2.1.351 gives them.
+      const rewindFiles = vi.fn(async (_uuid: string, options?: { dryRun?: boolean }) =>
+        options?.dryRun
+          ? { canRewind: true, filesChanged: ["deleted.txt"], insertions: 0, deletions: 1 }
+          : { canRewind: true, skippedLinks: 0 },
+      );
+      (agent as any).sessions[sessionId].query.rewindFiles = rewindFiles;
+
+      await expect(agent.restoreFiles({ sessionId, cursorId: "before:p2" })).resolves.toEqual({
+        status: "restored",
+        filesChanged: ["deleted.txt"],
+        insertions: 0,
+        deletions: 1,
+      });
+      expect(rewindFiles.mock.calls.map(([, options]) => !!options?.dryRun)).toEqual([true, false]);
+    });
+
+    it("still restores when the dry run fails", async () => {
+      const { agent, sessionId } = await loaded();
+      (agent as any).sessions[sessionId].query.rewindFiles = vi.fn(
+        async (_uuid: string, options?: { dryRun?: boolean }) => {
+          if (options?.dryRun) throw new Error("no preview");
+          return { canRewind: true };
+        },
+      );
+
+      await expect(agent.restoreFiles({ sessionId, cursorId: "before:p2" })).resolves.toMatchObject(
+        { status: "restored", filesChanged: [] },
+      );
     });
 
     it("reports a restore Claude Code refuses as failed", async () => {

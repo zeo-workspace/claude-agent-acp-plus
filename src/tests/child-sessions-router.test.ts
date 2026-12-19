@@ -146,4 +146,27 @@ describe("ChildSessionRouter", () => {
     await r.launch(launch({ cancellable: false }));
     expect(u(sent[0]!).capabilities).toBeUndefined();
   });
+
+  // Upstream #1853: a `session/rewind` closes the parent's query.
+  it("ends the children that still worked as cancelled when a rewind closed their parent's query", async () => {
+    const { r, sent } = router();
+    await r.launch(launch());
+    await r.launch(launch({ toolUseId: "toolu_done", agentId: "agent-done" }));
+    await r.launch(launch({ parentSessionId: "other", toolUseId: "toolu_x", agentId: "agent-x" }));
+    await r.settle("agent-done", "end_turn");
+    sent.length = 0;
+
+    await r.settleStoppedByRewind(PARENT);
+
+    expect(sent.map(u)).toEqual([
+      {
+        sessionUpdate: "subagent_update",
+        sessionId: "agent-a",
+        state: { state: "idle", stopReason: "cancelled" },
+      },
+    ]);
+    expect(r.isCancelled("agent-a")).toBe(true);
+    expect(r.isCancelled("agent-done")).toBe(false);
+    expect(r.isCancelled("agent-x")).toBe(false);
+  });
 });

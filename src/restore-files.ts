@@ -19,6 +19,7 @@ export type RestoreFilesRequest = { sessionId: string; cursorId: string };
 export type RestoreFilesResult =
   | {
       status: "restored";
+      /** The files the restore set out to change, the ones it deletes included. */
       filesChanged: string[];
       insertions: number;
       deletions: number;
@@ -62,11 +63,18 @@ export function restoreFilesTarget(cursorId: string): string {
   return uuid;
 }
 
-/** Restore at `uuid` through the live query; the caller has checked the session is idle. */
+/**
+ * Restore at `uuid` through the live query; the caller has checked the session is idle.
+ *
+ * Claude Code names the files and counts the lines in the answer to a dry run only: a real
+ * restore answers without them (measured with CLI 2.1.351). So the dry run is asked first, for
+ * the report alone: if it fails, the restore still decides the outcome.
+ */
 export async function restoreFilesAt(
-  rewindFiles: (uuid: string) => Promise<RewindFilesResult>,
+  rewindFiles: (uuid: string, options?: { dryRun?: boolean }) => Promise<RewindFilesResult>,
   uuid: string,
 ): Promise<RestoreFilesResult> {
+  const preview = await rewindFiles(uuid, { dryRun: true }).catch(() => undefined);
   let result: RewindFilesResult;
   try {
     result = await rewindFiles(uuid);
@@ -78,9 +86,9 @@ export async function restoreFilesAt(
   }
   return {
     status: "restored",
-    filesChanged: result.filesChanged ?? [],
-    insertions: result.insertions ?? 0,
-    deletions: result.deletions ?? 0,
+    filesChanged: result.filesChanged ?? preview?.filesChanged ?? [],
+    insertions: result.insertions ?? preview?.insertions ?? 0,
+    deletions: result.deletions ?? preview?.deletions ?? 0,
     ...(result.skippedLinks ? { skippedLinks: result.skippedLinks } : {}),
     ...(result.skippedForFailedBackup
       ? { skippedForFailedBackup: result.skippedForFailedBackup }

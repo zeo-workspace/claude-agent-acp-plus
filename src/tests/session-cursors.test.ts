@@ -1,11 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import type { SessionMessage } from "@anthropic-ai/claude-agent-sdk";
 import {
+  beforeMessageCursorUpdate,
+  beforeUserMessage,
+  clearedCursorUpdate,
   endEntryAfter,
   forkPointOf,
   LastReportedEntity,
   promptGetsCursor,
   withEntityTracking,
+  withRewindCapability,
 } from "../session-cursors.js";
 
 const row = (type: string, uuid: string) =>
@@ -88,5 +92,88 @@ describe("withEntityTracking", () => {
       messageId: "m1",
       position: "after",
     });
+  });
+});
+
+describe("withRewindCapability", () => {
+  it("adds rewind beside the capabilities the cursor has, and leaves the cursor it was given alone", () => {
+    const cursor = beforeMessageCursorUpdate("p2", beforeUserMessage("p2"));
+    expect(withRewindCapability(cursor)).toEqual({
+      ...cursor,
+      capabilities: { fork: { _meta: { "_claude/restoreFiles": { version: 1 } } }, rewind: {} },
+    });
+    expect(cursor.capabilities).not.toHaveProperty("rewind");
+  });
+
+  it("clears a cursor with null capabilities and no anchor", () => {
+    expect(clearedCursorUpdate("after:u2")).toEqual({
+      sessionUpdate: "cursor_update",
+      cursorId: "after:u2",
+      capabilities: null,
+    });
+  });
+});
+
+describe("LastReportedEntity.rewind", () => {
+  const send = (entities: LastReportedEntity, sessionUpdate: string, id: string) =>
+    entities.sending({
+      sessionId: "s",
+      update:
+        sessionUpdate === "tool_call"
+          ? { sessionUpdate, toolCallId: id }
+          : { sessionUpdate, messageId: id },
+    });
+  /** Announces `cursorId` where the client is now. */
+  const announce = (entities: LastReportedEntity, cursorId: string) =>
+    entities.recordCursor("s", cursorId, entities.last("s"));
+
+  it("leaves the client with the entity before the cursor, and forgets the cursors from it on", () => {
+    const entities = new LastReportedEntity();
+    send(entities, "agent_message_chunk", "m1");
+    announce(entities, "after:a1");
+    announce(entities, "before:u2");
+    send(entities, "agent_message_chunk", "m2");
+    announce(entities, "after:a2");
+
+    expect(entities.rewind("s", "before:u2")).toEqual([]);
+
+    expect(entities.after("s")).toEqual({
+      type: "agent_message",
+      messageId: "m1",
+      position: "after",
+    });
+    expect(entities.announced("s", "after:a1")).toBe(true);
+    expect(entities.announced("s", "before:u2")).toBe(false);
+    expect(entities.announced("s", "after:a2")).toBe(false);
+  });
+
+  it("returns the later cursors that lie after the same entity: the client keeps them", () => {
+    const entities = new LastReportedEntity();
+    send(entities, "tool_call", "t1");
+    announce(entities, "before:u2");
+    // The turn of `u2` reported nothing: its end and the next prompt lie after `t1` too.
+    announce(entities, "after:u2");
+    announce(entities, "before:u3");
+    send(entities, "agent_message_chunk", "m3");
+    announce(entities, "after:a3");
+
+    expect(entities.rewind("s", "before:u2")).toEqual(["after:u2", "before:u3"]);
+    expect(entities.last("s")).toEqual({ type: "tool_call", toolCallId: "t1" });
+  });
+
+  it("leaves no anchor for a cursor it has no record of, such as after a resume without a replay", () => {
+    const entities = new LastReportedEntity();
+    send(entities, "agent_message_chunk", "m1");
+    expect(entities.rewind("s", "before:u2")).toEqual([]);
+    expect(entities.after("s")).toBeUndefined();
+  });
+
+  it("forgets the cursors with the entities when a replay rebuilds them", () => {
+    const entities = new LastReportedEntity();
+    send(entities, "agent_message_chunk", "m1");
+    announce(entities, "after:a1");
+    entities.forget("s");
+    expect(entities.announced("s", "after:a1")).toBe(false);
+    expect(entities.last("s")).toBeUndefined();
   });
 });

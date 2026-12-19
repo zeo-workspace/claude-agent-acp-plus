@@ -1,7 +1,7 @@
 /**
  * Session cursors (ACP v1 unstable, the session cursors RFD), ported from
- * upstream's session-cursors.ts (#1658, #1704, #1792): the positions of a
- * session that `session/fork` can act at.
+ * upstream's session-cursors.ts (#1658, #1704, #1792, #1848): the positions of
+ * a session that `session/fork` and `session/rewind` can act at.
  *
  * Two kinds, both with the `fork` capability, and only for a client that
  * declared `clientCapabilities.session.cursors` (the `SessionUpdate` union is
@@ -12,6 +12,9 @@
  *   no cursor: nothing is before it, and Claude Code forks at an entry.
  *   Plus adds `capabilities.fork._meta["_claude/restoreFiles"]`: the files can
  *   be put back to their state before that message (`_claude/restoreFiles`).
+ *   A client that also declared `session.rewind` gets `capabilities.rewind`
+ *   on it ({@link withRewindCapability}): `session/rewind` takes it and drops
+ *   that message and everything after it (see `session-rewind.ts`).
  * - `after:<uuid>` -- the end of the conversation, after the newest stored
  *   entry, announced when a turn ends and at the end of a replay. A fork at it
  *   copies the history up to that entry, whatever the session stored since.
@@ -41,9 +44,27 @@ export type CursorAnchor = CursorEntity & { position: "before" | "after" };
 export type CursorUpdate = {
   sessionUpdate: "cursor_update";
   cursorId: string;
-  capabilities: { fork: { _meta?: Record<string, unknown> } };
+  capabilities: { fork: { _meta?: Record<string, unknown> }; rewind?: Record<string, never> };
   anchor: CursorAnchor;
 };
+
+/**
+ * `update` with the `rewind` capability added: the cursor is also a position
+ * that `session/rewind` accepts. Only for a client that declared
+ * `session.rewind` (upstream #1848).
+ */
+export function withRewindCapability(update: CursorUpdate): CursorUpdate {
+  return { ...update, capabilities: { ...update.capabilities, rewind: {} } };
+}
+
+/**
+ * Clears a cursor the client would otherwise keep after a rewind: a
+ * `cursor_update` whose `capabilities` is `null` (patch semantics of the
+ * session cursors RFD), with no anchor, since an anchor never changes.
+ */
+export function clearedCursorUpdate(cursorId: string) {
+  return { sessionUpdate: "cursor_update" as const, cursorId, capabilities: null };
+}
 
 /** The cursor before the user message `messageId`, placed by `anchor`. */
 export function beforeMessageCursorUpdate(messageId: string, anchor: CursorAnchor): CursorUpdate {
@@ -157,12 +178,15 @@ export function forkPointOf(
  * The last entity per session that the client holds and a cursor can anchor
  * to, fed with every `session/update` the agent sends. A subagent's output
  * (`_meta.claudeCode.parentToolUseId`) is not on the session's own timeline.
- * It also remembers which cursors it announced, so the end cursor of a turn
- * that stored nothing is not announced twice with another anchor.
+ * It also records, for each cursor that the agent announces, the entity that
+ * the client held right before that position ({@link recordCursor}): a rewind
+ * to the cursor leaves the client with exactly that entity, and the end cursor
+ * of a turn that stored nothing is not announced twice with another anchor.
  */
 export class LastReportedEntity {
   private readonly bySession = new Map<string, CursorEntity>();
-  private readonly announcedBySession = new Map<string, Set<string>>();
+  /** Per session, in announcement order: the entity before each announced cursor. */
+  private readonly beforeCursor = new Map<string, Map<string, CursorEntity | undefined>>();
 
   sending(notification: {
     sessionId: string;
@@ -207,20 +231,51 @@ export class LastReportedEntity {
     return this.bySession.get(sessionId);
   }
 
-  recordCursor(sessionId: string, cursorId: string): void {
-    let ids = this.announcedBySession.get(sessionId);
-    if (!ids) this.announcedBySession.set(sessionId, (ids = new Set()));
-    ids.add(cursorId);
+  /** The agent announces `cursorId`; `before` is the entity the client holds right before it. */
+  recordCursor(sessionId: string, cursorId: string, before: CursorEntity | undefined): void {
+    let records = this.beforeCursor.get(sessionId);
+    if (!records) this.beforeCursor.set(sessionId, (records = new Map()));
+    records.set(cursorId, before);
   }
 
+  /** Whether the agent announced `cursorId` since the client last rebuilt the session's entities. */
   announced(sessionId: string, cursorId: string): boolean {
-    return this.announcedBySession.get(sessionId)?.has(cursorId) ?? false;
+    return this.beforeCursor.get(sessionId)?.has(cursorId) ?? false;
+  }
+
+  /**
+   * The session is rewound to `cursorId`: the client drops the entities from
+   * there on, so the entity recorded for the cursor is its last one (none for
+   * a cursor that has no record: the next prompt then gets no cursor). The
+   * records of the cursors at and after the cut go too.
+   *
+   * Returns the cursors announced after `cursorId` that the client keeps: each
+   * lies after the same entity as `cursorId`, which the rewind leaves, such as
+   * the cursor of a second prompt when the first one reported nothing, or the
+   * end cursor of a turn that reported nothing. The session no longer serves
+   * them.
+   */
+  rewind(sessionId: string, cursorId: string): string[] {
+    const records = this.beforeCursor.get(sessionId);
+    const before = records?.get(cursorId);
+    if (before) this.bySession.set(sessionId, before);
+    else this.bySession.delete(sessionId);
+    if (!records?.has(cursorId)) return [];
+    const kept: string[] = [];
+    let cut = false;
+    for (const [id, entity] of [...records]) {
+      // `sending` stores a new object for each entity, so the same object means no entity between.
+      if (cut && before !== undefined && entity === before) kept.push(id);
+      cut ||= id === cursorId;
+      if (cut) records.delete(id);
+    }
+    return kept;
   }
 
   /** The client no longer holds the session's entities: it closed, or a replay rebuilds them. */
   forget(sessionId: string): void {
     this.bySession.delete(sessionId);
-    this.announcedBySession.delete(sessionId);
+    this.beforeCursor.delete(sessionId);
   }
 }
 
