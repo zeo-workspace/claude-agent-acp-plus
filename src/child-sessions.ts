@@ -351,6 +351,20 @@ export class ChildSessionRouter {
     await this.setState(record, { state: "idle", stopReason });
   }
 
+  /**
+   * The query of `parentSessionId` was closed by a `session/rewind`, and its
+   * subagents with it: each child that still worked goes `idle` as cancelled
+   * (upstream #1853). A child that already ended keeps its stop reason.
+   */
+  async settleStoppedByRewind(parentSessionId: string): Promise<void> {
+    for (const record of [...this.byChild.values()]) {
+      const worked = record.state === "running" || record.state === "requires_action";
+      if (record.parentSessionId === parentSessionId && worked) {
+        await this.settle(record.childId, "cancelled");
+      }
+    }
+  }
+
   private async setState(
     record: ChildRecord,
     state:
