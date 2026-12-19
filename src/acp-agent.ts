@@ -3918,6 +3918,16 @@ export class ClaudeAcpAgent {
     }
     session.rewindInFlight = true;
     try {
+      // Claude Code keeps the checkpoints of a removed message, and would restore the files of a
+      // turn the conversation no longer has: the cursor must still be one of its history.
+      const { visible } = await loadRewindableHistory(sessionId, this.logger);
+      if (forkPointOf(params.cursorId, visible, isShownUserMessage) === undefined) {
+        log("error_unknown_cursor");
+        throw RequestError.invalidParams(
+          { cursorId: params.cursorId },
+          `Cursor ${params.cursorId} is not a position of session ${sessionId}`,
+        );
+      }
       const result = await restoreFilesAt((at) => session.query.rewindFiles(at), uuid);
       log(result.status);
       return result;

@@ -466,9 +466,24 @@ describe("_claude/restoreFiles followed by session/rewind", () => {
     expect(calls).toEqual([`old:${sent[2]}`, `new:${sent[1]}`]);
   });
 
+  it("refuses to restore at a cursor that a rewind removed, or that never was", async () => {
+    const { c, s, session, sent, rewind } = await liveSession(REWIND, 3);
+    await expect(rewind(`before:${sent[1]}`)).resolves.toEqual({});
+    session.query.rewindFiles = vi.fn(async () => restored);
+
+    for (const cursorId of [`before:${sent[1]}`, `before:${sent[2]}`, "before:nope"]) {
+      await expect(
+        c.agent.restoreFiles({ sessionId: s.sessionId, cursorId }),
+      ).rejects.toMatchObject({ code: -32602 });
+    }
+    expect(session.query.rewindFiles).not.toHaveBeenCalled();
+    // The refusal gives the session back: the next rewind is not told to wait.
+    expect(session.rewindInFlight).toBe(false);
+  });
+
   it("refuses a rewind while a file restore runs, and a restore while a rewind runs", async () => {
     const { c, s, session, sent, rewind } = await liveSession(REWIND, 3);
-    let finishRestore!: (result: typeof restored) => void;
+    let finishRestore: ((result: typeof restored) => void) | undefined;
     session.query.rewindFiles = vi.fn(
       () => new Promise<typeof restored>((resolve) => (finishRestore = resolve)),
     );
@@ -476,7 +491,7 @@ describe("_claude/restoreFiles followed by session/rewind", () => {
       sessionId: s.sessionId,
       cursorId: `before:${sent[2]}`,
     });
-    await waitFor(() => session.rewindInFlight === true, "the restore is in flight");
+    await waitFor(() => finishRestore !== undefined, "the restore is in flight");
 
     await expect(rewind(`before:${sent[2]}`)).rejects.toMatchObject({
       code: -32603,
@@ -484,7 +499,7 @@ describe("_claude/restoreFiles followed by session/rewind", () => {
     });
     // Refused before the cancel: the restore's query is not interrupted.
     expect(lastCaptured().interrupts).toBe(0);
-    finishRestore(restored);
+    finishRestore!(restored);
     expect((await restoring).status).toBe("restored");
 
     const rewinding = rewind(`before:${sent[2]}`);
