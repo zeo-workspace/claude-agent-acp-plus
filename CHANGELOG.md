@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.45.1](https://github.com/zeo-workspace/claude-agent-acp-plus/compare/v0.45.0...v0.45.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* log a hook only when it failed, and ignore vcs_state_changed ([#303](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/303)) ([2c6299a](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/2c6299a540ae3cb1efe1f54c9f80abdfe725313a))
+
+
+### Miscellaneous Chores
+
+* **deps:** bump @babel/runtime from 7.29.17 to 7.29.20 ([#299](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/299)) ([dce004d](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/dce004d9bccdfc7818a0e0c2686d2c306a87e1c7))
+* **deps:** bump hono from 4.13.23 to 4.13.27 ([#298](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/298)) ([1faabfb](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/1faabfba59a4316156c114554e5af844a3db6d90))
+* **deps:** bump the actions group with 2 updates ([#300](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/300)) ([2e71ae1](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/2e71ae18c7be59fabd57497ad5f8d263b5b025ad))
+* **deps:** bump the minor group across 1 directory with 21 updates ([#301](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/301)) ([73c07a9](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/73c07a9210087608cb245f7eddc03d679a483d13))
+
 ## [0.45.0](https://github.com/zeo-workspace/claude-agent-acp-plus/compare/v0.44.2...v0.45.0) (2026-12-19)
 
 
