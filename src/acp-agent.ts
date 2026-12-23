@@ -346,6 +346,7 @@ import { parseToolResultMeta } from "./tool-result-meta.js";
 import {
   HookActivity,
   hookFailureNotice,
+  hookLogLine,
   isHookFailure,
   preToolUseBlock,
   stampHookBlock,
@@ -1512,6 +1513,14 @@ export type Session = {
    *  consumer can later clear with the same id and a higher revision. */
   sessionFailureState: SessionFailureState;
 };
+
+/** `system` messages of a CLI newer than the pinned SDK that this adapter has
+ *  no use for. The CLI is often the user's own and updates on its own, so its
+ *  messages run ahead of the SDK's types; without this, each one is an
+ *  "Unexpected case" error line with the whole message in it.
+ *  `vcs_state_changed` (seen from 2.1.356) follows a `git push` and carries the
+ *  project's path and branch. A subtype nobody has read yet still gets the line. */
+const UNUSED_NEWER_SUBTYPES: ReadonlySet<string> = new Set(["vcs_state_changed"]);
 
 /** Result-message origin kinds that mark an AUTONOMOUS cycle — work the
  *  model did on its own (a task-notification followup, a peer/coordinator/
@@ -5726,6 +5735,9 @@ export class ClaudeAcpAgent {
           continue;
         }
 
+        // Sent by a CLI newer than the pinned SDK, whose union does not list it.
+        if (message.type === "system" && UNUSED_NEWER_SUBTYPES.has(message.subtype)) continue;
+
         switch (message.type) {
           case "system":
             switch (message.subtype) {
@@ -6290,12 +6302,9 @@ export class ClaudeAcpAgent {
               case "hook_response": {
                 // zeo#1: emitted because the query sets `includeHookEvents`.
                 // A PreToolUse refusal is remembered for the card it fails; a
-                // failure becomes one warning notice per distinct error. The
-                // log carries names and codes only: a hook's stdout/stderr may
-                // hold anything the user's script printed.
-                this.logger.log(
-                  `[hook/response] event=${message.hook_event} name=${JSON.stringify(message.hook_name)} outcome=${message.outcome} exit=${message.exit_code ?? "none"}`,
-                );
+                // failure becomes one warning notice per distinct error.
+                const logLine = hookLogLine(message);
+                if (logLine) this.logger.log(logLine);
                 const activity = (session.hookActivity ??= new HookActivity());
                 const block = preToolUseBlock(message);
                 if (block) activity.recordBlock(block);

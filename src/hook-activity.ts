@@ -79,6 +79,16 @@ export function isHookFailure(message: SDKHookResponseMessage): boolean {
   return message.outcome === "error" && message.exit_code !== HOOK_BLOCK_EXIT_CODE;
 }
 
+/** The log line a hook response is worth, if any. A success says nothing: a
+ *  project with a few hooks runs them on every tool call, and those lines were
+ *  92 to 97 % of Zeo's log, which kept 13 minutes of history per megabyte
+ *  (measured 2026-12-22). Names and codes only: a hook's stdout and stderr may
+ *  hold anything the user's script printed. */
+export function hookLogLine(message: SDKHookResponseMessage): string | undefined {
+  if (message.outcome === "success") return undefined;
+  return `[hook/response] event=${message.hook_event} name=${JSON.stringify(message.hook_name)} outcome=${message.outcome} exit=${message.exit_code ?? "none"}`;
+}
+
 function failureDetail(message: SDKHookResponseMessage): string | undefined {
   const raw = (message.stderr.trim() || message.stdout.trim() || message.output.trim()).trim();
   if (!raw) return undefined;
