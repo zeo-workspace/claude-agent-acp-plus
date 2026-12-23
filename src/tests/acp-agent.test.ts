@@ -4758,6 +4758,41 @@ describe("stop reason propagation", () => {
     expect(errors.filter((e) => e.includes("Unexpected case"))).toEqual([]);
   });
 
+  it("ignores a newer CLI's vcs_state_changed without logging it", async () => {
+    // Sent after a git push by CLI 2.1.356, and absent from the SDKMessage union of the pinned
+    // SDK (0.3.351): it fell through to `unreachable`, whose line repeats the whole message.
+    const errors: string[] = [];
+    const mockClient = { sessionUpdate: async () => {} } as unknown as AcpClient;
+    const agent = new ClaudeAcpAgent(mockClient, {
+      log: () => {},
+      error: (msg: unknown) => errors.push(String(msg)),
+    });
+
+    injectGeneratorSession(agent, (input) => {
+      async function* messageGenerator() {
+        const iter = input[Symbol.asyncIterator]();
+        const { value: userMessage } = await iter.next();
+        yield userEcho(userMessage);
+        yield { type: "system", subtype: "vcs_state_changed", kind: "push", branch: "main" };
+        // One nobody knows is still reported, so a new message is not lost in silence.
+        yield { type: "system", subtype: "a_subtype_of_tomorrow" };
+        yield createResultMessage({ subtype: "success", stop_reason: "end_turn", is_error: false });
+        yield { type: "system", subtype: "session_state_changed", state: "idle" };
+      }
+      return messageGenerator();
+    });
+
+    const response = await agent.prompt({
+      sessionId: "test-session",
+      prompt: [{ type: "text", text: "test" }],
+    });
+
+    expect(response.stopReason).toBe("end_turn");
+    expect(errors.filter((e) => e.includes("Unexpected case"))).toEqual([
+      'Unexpected case: {"type":"system","subtype":"a_subtype_of_tomorrow"}',
+    ]);
+  });
+
   it("treats the command_lifecycle 'refused' state (2.1.238+) as terminal, not unknown", async () => {
     // A cross-session peer message declined by the session's receive-side
     // policy gets a terminal `refused` frame instead of no frames at all.

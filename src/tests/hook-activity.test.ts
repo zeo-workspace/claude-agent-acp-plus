@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   HookActivity,
   hookFailureNotice,
+  hookLogLine,
   hookMatcher,
   isHookFailure,
   matcherSelects,
@@ -50,6 +51,22 @@ describe("hook matcher", () => {
     expect(matcherSelects("*", "Bash")).toBe(true);
     expect(matcherSelects("Write", "WriteFile")).toBe(false);
     expect(matcherSelects("(", "Bash")).toBe(false);
+  });
+});
+
+describe("hook log lines", () => {
+  it("says nothing of a hook that succeeded", () => {
+    expect(hookLogLine(response({ exit_code: 0 }))).toBeUndefined();
+  });
+
+  it("names a failed, a blocking and a cancelled hook, by names and codes only", () => {
+    expect(
+      hookLogLine(response({ outcome: "error", exit_code: 1, stderr: "token=abc", stdout: "x" })),
+    ).toBe('[hook/response] event=PreToolUse name="PreToolUse:Write" outcome=error exit=1');
+    expect(hookLogLine(response({ outcome: "error", exit_code: 2 }))).toContain("exit=2");
+    expect(hookLogLine(response({ outcome: "cancelled" }))).toBe(
+      '[hook/response] event=PreToolUse name="PreToolUse:Write" outcome=cancelled exit=none',
+    );
   });
 });
 
