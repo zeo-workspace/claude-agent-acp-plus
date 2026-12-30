@@ -110,6 +110,14 @@ import {
   withoutClientMcpServers,
 } from "./refused-mcp-servers.js";
 import { sanitizeTitle, SessionTitles } from "./session-titles.js";
+import { isNarration } from "./narration.js";
+import {
+  recordStreamedDelta,
+  releasedDelta,
+  unstreamedRemainder,
+  type StreamedBlock,
+  type StreamedMessage,
+} from "./streamed-text.js";
 import {
   readResumedPermissionMode,
   readResumedSession,
@@ -4550,22 +4558,21 @@ export class ClaudeAcpAgent {
     // stop_reason "refusal" and structured stop_details. We capture the
     // human-readable explanation so the terminal `result` can surface it.
     let lastRefusalExplanation: string | null = null;
-    // Anthropic API message id of the assistant message currently being
-    // streamed, captured from `message_start` so the streamed chunks that follow
-    // (whose delta events don't carry it) can all be tagged with the same,
-    // replay-stable id.
-    let currentStreamMessageId: string | undefined;
-    // The text/thinking blocks that have actually streamed live as
-    // `stream_event` deltas for the message the next consolidated `assistant`
-    // will repeat, in stream order, each accumulated to its full streamed text.
-    // The consolidated handler diffs each assembled block against these and
-    // forwards only the un-streamed remainder — nothing if it streamed in full
-    // (the common case), the whole block if it never streamed (a non-streaming
-    // gateway), or just the tail if the stream was cut short mid-block. Matching
-    // on content rather than the Anthropic message id makes dedupe robust to
-    // gateways that don't carry a stable/matching id across the stream and the
-    // consolidated message. Reset after each consolidated message consumes it.
-    const streamedBlocks: { index: number; type: "text" | "thinking"; text: string }[] = [];
+    // The message each stream is sending: its id, so the streamed chunks (whose
+    // deltas don't carry it) can be tagged with the replay-stable one, and the
+    // text and thinking that went out live, so the consolidated `assistant` that
+    // repeats them forwards only what they lack (see unstreamedRemainder).
+    //
+    // Keyed by the parent tool use of the stream ("" for the top level), so a
+    // subagent's stream can neither tag nor consume its parent's message. A
+    // subagent's entry goes when the subagent ends.
+    const streamedMessages = new Map<string, StreamedMessage>();
+    const streamedMessageOf = (parentToolUseId: string | null): StreamedMessage => {
+      const key = parentToolUseId ?? "";
+      let streamed = streamedMessages.get(key);
+      if (!streamed) streamedMessages.set(key, (streamed = { id: undefined, blocks: [] }));
+      return streamed;
+    };
     // Tool-use blocks start streaming before their JSON input. Keep the
     // partial input per parent message and block index so completed top-level
     // fields can refine the pending tool call while it streams. Entries are
@@ -4755,14 +4762,13 @@ export class ClaudeAcpAgent {
       lastAssistantWasUsageLimit = false;
       lastAssistantFailureTitle = undefined;
       lastRefusalExplanation = null;
-      // Do NOT reset currentStreamMessageId or streamedBlocks here. Turn
-      // activation can fire mid-message (the replayed user echo with
-      // --replay-user-messages lands between a message's blocks); clearing the
-      // streamed-content record on activation would drop the blocks that
-      // streamed before the echo, so the consolidated assistant message would
-      // re-emit them as duplicates. streamedBlocks is bounded instead by being
-      // cleared when each consolidated message consumes it. #785 stopped
-      // resetting the streamed-content tracking here but left this line.
+      // Do NOT reset streamedMessages here. Turn activation can fire
+      // mid-message (the replayed user echo with --replay-user-messages lands
+      // between a message's blocks); clearing the record on activation would
+      // drop the blocks that streamed before the echo, so the consolidated
+      // assistant message would re-emit them as duplicates (#785). Each record
+      // is bounded instead by the next message_start and by the consolidated
+      // messages that consume it.
       stopReason = "end_turn";
       session.accumulatedUsage = session.activeTurn?.carriedUsage ?? {
         inputTokens: 0,
@@ -6400,6 +6406,8 @@ export class ClaudeAcpAgent {
                 // The task settled — no further tool calls can originate
                 // from it, so its registry entry can be dropped.
                 session.liveBackgroundTasks.delete(message.task_id);
+                // The subagent streams no more under this parent.
+                if (message.tool_use_id) streamedMessages.delete(message.tool_use_id);
                 await this.settleChildSession(message.task_id, message.status);
                 await endBackgroundTerminal(
                   message.task_id,
@@ -7338,58 +7346,20 @@ export class ClaudeAcpAgent {
             if (isCompactionProgress) {
               await compaction.heartbeat(params.sessionId, message.uuid);
             }
-            // `message_start` carries the Anthropic API message id; capture it
-            // so the streamed chunks that follow (whose delta events don't carry
-            // it) can all be tagged with the same, replay-stable id.
+            // `message_start` carries the Anthropic API message id and starts the
+            // stream's record anew: a prior message can have left a residue when
+            // it never reached its consolidated form — a cancelled turn breaks
+            // out before it, and the synthetic-auth/system/local-command paths
+            // `break` early too. Block indices restart at 0 each message, so
+            // leftover entries would collide with this message's blocks and
+            // re-emit (or truncate) already-streamed text. Fires once, before
+            // any of this message's blocks, so it doesn't disturb the
+            // mid-message turn-activation path the way resetting on turn
+            // activation would.
+            const streamed = streamedMessageOf(message.parent_tool_use_id);
             if (message.event.type === "message_start") {
-              currentStreamMessageId = message.event.message.id || undefined;
-              // A new top-level message starts: clear any streamed-content
-              // residue from a prior message that never reached its
-              // consolidated reset — a cancelled turn breaks out before the
-              // reset, and the synthetic-auth/system/local-command paths
-              // `break` early too. Block indices restart at 0 each message, so
-              // leftover entries would otherwise collide with this message's
-              // blocks and re-emit (or truncate) already-streamed text. Gated on
-              // `parent_tool_use_id === null` so a subagent stream can't clear
-              // the top-level record. Fires once, before any of this message's
-              // blocks, so it doesn't disturb the mid-message turn-activation
-              // path the way resetting on turn activation would.
-              if (message.parent_tool_use_id === null) {
-                streamedBlocks.length = 0;
-              }
-            }
-            // Accumulate the text/thinking actually streamed live, so the
-            // `assistant` case below can diff its assembled blocks against what
-            // already reached the client as chunks and forward only the
-            // remainder. Gated on `parent_tool_use_id === null` so a subagent
-            // stream can't attribute its content to the top-level message.
-            // Contiguous deltas of the same block (same index and type) extend
-            // the current entry; anything else opens a new one.
-            if (
-              message.parent_tool_use_id === null &&
-              message.event.type === "content_block_delta"
-            ) {
-              const delta = message.event.delta;
-              const chunk =
-                delta.type === "text_delta"
-                  ? { type: "text" as const, text: delta.text }
-                  : delta.type === "thinking_delta"
-                    ? { type: "thinking" as const, text: delta.thinking }
-                    : undefined;
-              // Skip empty deltas (some gateways emit empty thinking chunks —
-              // #793): appending "" is a no-op, but pushing a "" entry would
-              // create a block the consolidated handler's `text.length > 0`
-              // guard can never consume, stalling the diff cursor and
-              // re-emitting the next block as a duplicate.
-              if (chunk?.text) {
-                const index = message.event.index;
-                const last = streamedBlocks[streamedBlocks.length - 1];
-                if (last && last.index === index && last.type === chunk.type) {
-                  last.text += chunk.text;
-                } else {
-                  streamedBlocks.push({ index, type: chunk.type, text: chunk.text });
-                }
-              }
+              streamed.id = message.event.message.id || undefined;
+              streamed.blocks = [];
             }
             if (
               message.parent_tool_use_id === null &&
@@ -7443,8 +7413,9 @@ export class ClaudeAcpAgent {
                 cwd: session.cwd,
                 taskState: this.taskStateOf(session, params.sessionId, message.parent_tool_use_id),
                 emittedToolCalls: session.emittedToolCalls,
-                messageId: currentStreamMessageId,
+                messageId: streamed.id,
                 streamedToolInputs,
+                streamedBlocks: streamed.blocks,
               },
             )) {
               // sendUpdate records delivery; a subagent stream's chunks carry
@@ -7775,77 +7746,23 @@ export class ClaudeAcpAgent {
 
             let content: typeof message.message.content;
             let toolUseResult = message.type === "user" ? message.tool_use_result : undefined;
-            if (message.type === "assistant" && message.parent_tool_use_id === null) {
-              // Top-level assistant message: each text/thinking block may have
-              // already been streamed live as deltas. Diff each against what
-              // streamed (`streamedBlocks`, in document order) and forward only
-              // the un-streamed remainder — nothing if it streamed in full (the
-              // common case), the whole block if it never streamed (a
-              // non-streaming gateway), or just the tail if the stream was cut
-              // short mid-block. `streamPos` walks the streamed blocks in step
-              // with the assembled text/thinking blocks; tool_use and other
-              // blocks pass through untouched (their own `toolUseCache` collapses
-              // the streamed/assembled pair) without advancing it.
-              const blocks = message.message.content;
-              const kept: typeof blocks = [];
-              let streamPos = 0;
-              for (const item of blocks) {
-                if (item.type !== "text" && item.type !== "thinking") {
-                  kept.push(item);
-                  continue;
-                }
-                const full = item.type === "text" ? item.text : item.thinking;
-                // Empty assembled blocks carry nothing (some gateways emit an
-                // empty `thinking` block before the real text) — drop them.
-                if (full.length === 0) {
-                  continue;
-                }
-                // A streamed block of the same type whose accumulated text is a
-                // prefix of this one was already (at least partly) delivered as
-                // chunks; consume it and forward only what's left. A non-empty
-                // streamed text is required so an empty/aborted streamed block
-                // doesn't swallow the assembled copy.
-                const streamed = streamedBlocks[streamPos];
-                if (
-                  streamed &&
-                  streamed.type === item.type &&
-                  streamed.text.length > 0 &&
-                  full.startsWith(streamed.text)
-                ) {
-                  streamPos++;
-                  const remainder = full.slice(streamed.text.length);
-                  if (remainder.length === 0) {
-                    continue;
-                  }
-                  // Overwrite in place with just the un-streamed tail (the
-                  // assembled message isn't read again after this) so the block
-                  // keeps its exact SDK type.
-                  if (item.type === "text") {
-                    item.text = remainder;
-                  } else {
-                    item.thinking = remainder;
-                  }
-                  kept.push(item);
-                  continue;
-                }
-                // Not matched: never streamed (or the stream diverged from the
-                // assembled text) — forward the block in full.
-                kept.push(item);
-              }
-              content = kept;
-              // Consumed: reset so the next message's blocks accumulate fresh and
-              // the record stays bounded to the in-flight message.
-              streamedBlocks.length = 0;
-            } else if (
+            if (
               message.type === "assistant" &&
-              !(
+              (message.parent_tool_use_id === null ||
                 session.forwardSubagentText ||
                 supportsSubagentTranscript(this.clientCapabilities) ||
                 // A child session is the subagent's own transcript (story 065):
                 // its text belongs there, never in the parent's feed.
-                this.childSessions?.childFor(params.sessionId, message.parent_tool_use_id)
-              )
+                this.childSessions?.childFor(params.sessionId, message.parent_tool_use_id))
             ) {
+              // Each text/thinking block may have streamed live as deltas
+              // already, on the top level and in a subagent: forward only the
+              // un-streamed remainder.
+              content = unstreamedRemainder(
+                message.message,
+                streamedMessageOf(message.parent_tool_use_id),
+              );
+            } else if (message.type === "assistant") {
               // Legacy clients don't understand nested transcripts. Keep the
               // historical behavior for them: subagent text/thinking remains
               // internal to the tool call instead of leaking into the top-level
@@ -7854,6 +7771,7 @@ export class ClaudeAcpAgent {
               content = message.message.content.filter(
                 (item) => item.type !== "text" && item.type !== "thinking",
               );
+              streamedMessageOf(message.parent_tool_use_id).blocks = [];
             } else if (
               message.parent_tool_use_id !== null &&
               Array.isArray(message.message.content)
@@ -13665,12 +13583,21 @@ export function toAcpNotifications(
       case "thinking_delta": {
         // Recent models default `thinking.display` to "omitted", which streams
         // signature-only thinking blocks whose text is empty.
-        if (chunk.thinking && !containsFileChangeAuditToolUse) {
+        const narration = isNarration(chunk);
+        // A thinking block ends with "\n\n", a text block doesn't. In the
+        // reply, a client would show it as extra space before the next tool call.
+        const text = narration ? chunk.thinking.trimEnd() : chunk.thinking;
+        if (
+          text &&
+          !containsFileChangeAuditToolUse &&
+          !(narration && containsFileChangeAuditMarker(text))
+        ) {
           update = {
-            sessionUpdate: "agent_thought_chunk",
+            // Narration is part of the reply, as in Claude Code's terminal UI.
+            sessionUpdate: narration ? "agent_message_chunk" : "agent_thought_chunk",
             content: {
               type: "text",
-              text: chunk.thinking,
+              text,
             },
           };
         }
@@ -14038,11 +13965,16 @@ export function streamEventToAcpNotifications(
     emittedToolCalls?: Set<string>;
     messageId?: string;
     streamedToolInputs?: StreamedToolInputCache;
+    // What of the stream's message went out, updated in place. With it, a
+    // thinking block is held while it can be narration (see releasedDelta).
+    streamedBlocks?: StreamedBlock[];
   },
 ): SessionNotification[] {
   const event = message.event;
   const streamKey = message.parent_tool_use_id ?? "";
   const streamedToolInputs = options?.streamedToolInputs;
+  const streamedBlocks = options?.streamedBlocks;
+  if (streamedBlocks) recordStreamedDelta(streamedBlocks, event);
   const forwardedOptions = {
     clientCapabilities: options?.clientCapabilities,
     parentToolUseId: message.parent_tool_use_id,
@@ -14132,8 +14064,11 @@ export function streamEventToAcpNotifications(
         applyMessageId(update, options?.messageId);
         return [{ sessionId, update }];
       }
+      const delta = streamedBlocks ? releasedDelta(streamedBlocks, event.delta) : event.delta;
+      if (!delta) return [];
       return toAcpNotifications(
-        [event.delta],
+        // One element, so it is one of the two arrays and never a mixed one.
+        [delta] as BetaRawContentBlockDelta[] | BetaContentBlock[],
         "assistant",
         sessionId,
         toolUseCache,
