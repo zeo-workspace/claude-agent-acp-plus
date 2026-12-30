@@ -1,7 +1,8 @@
 // Parity round 30, item 313 — what the ACP SDK's v1 schema stopped naming in
 // 2.16 stays on the wire: `session/rewind` with its capabilities and updates,
 // and `usage` on the prompt response. Zeo 0.68.0 uses both, with the exact JSON
-// asserted here.
+// asserted here. So is what replaced the latter: `token_usage` for the clients
+// that declare it, and `cumulativeUsage` for all.
 //
 // Raw JSON on the client side (acp-wire-harness.ts); the agent, its registered
 // methods and the SDK's parsing are the real ones. Only `query()` is scripted.
@@ -10,7 +11,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { assistant, lastCaptured, waitFor } from "./child-sessions-harness.js";
+import {
+  agentEnded,
+  agentStarted,
+  agentToolUse,
+  assistant,
+  lastCaptured,
+  type Launch,
+  toolResult,
+  waitFor,
+} from "./child-sessions-harness.js";
+import {
+  appendSubagentTranscript,
+  transcriptCall,
+  transcriptCallUsage,
+} from "./subagent-transcript-fixtures.js";
 import { idle, result, running } from "./task-feed-harness.js";
 import { clearTranscriptPathCache } from "../transcript-path.js";
 import { transcriptUser, writeTranscript } from "./transcript-fixtures.js";
@@ -157,6 +172,7 @@ const TURN_USAGE = {
   cache_read_input_tokens: 300,
   cache_creation_input_tokens: 40,
 };
+const DELTA_USAGE = { ...TURN_USAGE, output_tokens_details: { thinking_tokens: 5 } };
 const MODEL_USAGE = {
   "claude-test": {
     inputTokens: 10,
@@ -170,7 +186,7 @@ const MODEL_USAGE = {
   },
 };
 
-async function promptOnce(clientCapabilities: Wire) {
+async function promptOnce(clientCapabilities: Wire, beforeReply: unknown[] = []) {
   const wire = await loaded(clientCapabilities);
   const before = wire.received.length;
   const query = lastCaptured();
@@ -194,9 +210,10 @@ async function promptOnce(clientCapabilities: Wire) {
   const start = { ...TURN_USAGE, output_tokens: 1 };
   for (const message of [
     running(SESSION),
+    ...beforeReply,
     event({ type: "message_start", message: { id, model: "claude-test", usage: start } }),
     { ...reply, message: { ...reply.message, usage: start } },
-    event({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: TURN_USAGE }),
+    event({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: DELTA_USAGE }),
     event({ type: "message_stop" }),
     { ...(result(SESSION) as Wire), usage: TURN_USAGE, modelUsage: MODEL_USAGE },
     idle(SESSION),
@@ -204,22 +221,164 @@ async function promptOnce(clientCapabilities: Wire) {
     query.script.out.push(message);
   }
   const answered = await response;
-  return { response: answered, updates: wire.received.slice(before).map((m) => m.params?.update) };
+  const sent = wire.received.slice(before).filter((m) => m.method === "session/update");
+  return { response: answered, sent: sent.map((m) => m.params as Wire) };
 }
 
-describe("usage on the wire", () => {
-  it("is on the prompt response, cached tokens apart from the input", async () => {
-    const { response } = await promptOnce({});
+const TOKEN_USAGE = { session: { tokenUsage: {} } };
+/** The `session/update` params of one kind, in order. */
+const ofKind = (sent: Wire[], kind: string) =>
+  sent.filter(({ update }) => update.sessionUpdate === kind);
 
-    expect(response.result).toEqual({
-      stopReason: "end_turn",
-      usage: {
-        inputTokens: 10,
-        outputTokens: 20,
-        cachedReadTokens: 300,
-        cachedWriteTokens: 40,
-        totalTokens: 370,
+describe("usage on the wire", () => {
+  it.each([
+    ["nothing", {}],
+    ["a null session.tokenUsage", { session: { tokenUsage: null } }],
+  ])(
+    "is on the prompt response of a client that declared %s, cached tokens apart from the input",
+    async (_what, capabilities) => {
+      const { response, sent } = await promptOnce(capabilities);
+
+      expect(response.result).toEqual({
+        stopReason: "end_turn",
+        usage: {
+          inputTokens: 10,
+          outputTokens: 20,
+          cachedReadTokens: 300,
+          cachedWriteTokens: 40,
+          totalTokens: 370,
+        },
+      });
+      expect(ofKind(sent, "token_usage")).toEqual([]);
+    },
+  );
+
+  it("is a token_usage update per model call for a client that declared it, cached tokens in the input", async () => {
+    const { response, sent } = await promptOnce(TOKEN_USAGE);
+
+    expect(response.result).toEqual({ stopReason: "end_turn" });
+    expect(ofKind(sent, "token_usage")).toEqual([
+      {
+        sessionId: SESSION,
+        update: {
+          sessionUpdate: "token_usage",
+          model: "claude-test",
+          usage: {
+            totalTokens: 370,
+            inputTokens: 350,
+            outputTokens: 20,
+            cachedReadTokens: 300,
+            cachedWriteTokens: 40,
+            thoughtTokens: 5,
+          },
+        },
       },
+    ]);
+  });
+
+  it.each([
+    ["nothing", {}],
+    ["session.tokenUsage", TOKEN_USAGE],
+  ])("has the session's running total for a client that declared %s", async (_what, declared) => {
+    const { sent } = await promptOnce(declared);
+
+    const spent = {
+      totalTokens: 370,
+      inputTokens: 350,
+      outputTokens: 20,
+      cachedReadTokens: 300,
+      cachedWriteTokens: 40,
+    };
+    const last = ofKind(sent, "usage_update").at(-1)!;
+    expect(last.sessionId).toBe(SESSION);
+    expect(last.update).toEqual({
+      sessionUpdate: "usage_update",
+      used: 370,
+      size: expect.any(Number),
+      cost: { amount: 0, currency: "USD" },
+      cumulativeUsage: { ...spent, models: [{ model: "claude-test", usage: spent }] },
     });
+  });
+
+  const LAUNCH: Launch = {
+    toolUseId: "toolu_01Finder",
+    agentId: "a3f9c1d2e4b5a6c7",
+    description: "Find it",
+  };
+  /** The frames of a subagent that ran and ended; `patched` as Claude Code
+   *  does, which reports the end in a `task_updated` first. */
+  const subagentRun = (patched: boolean) => [
+    assistant(SESSION, [agentToolUse(LAUNCH)]),
+    agentStarted(SESSION, LAUNCH),
+    assistant(SESSION, [{ type: "text", text: "Looking" }], LAUNCH.toolUseId),
+    ...(patched
+      ? [
+          {
+            type: "system",
+            subtype: "task_updated",
+            task_id: LAUNCH.agentId,
+            patch: { status: "completed" },
+            uuid: crypto.randomUUID(),
+            session_id: SESSION,
+          },
+        ]
+      : []),
+    agentEnded(SESSION, LAUNCH),
+    toolResult(SESSION, LAUNCH.toolUseId, "found"),
+  ];
+  const later = () => new Date(Date.now() + 60_000).toISOString();
+  const storeRun = () =>
+    appendSubagentTranscript(configDir, SESSION, LAUNCH.agentId, [
+      transcriptCall("msg_a", 10, { timestamp: later() }),
+      transcriptCall("msg_b", 25, { timestamp: later() }),
+    ]);
+  const HAIKU = "claude-haiku-5-5";
+  const subagentCalls = (sent: Wire[]) =>
+    ofKind(sent, "token_usage").filter(({ update }) => update.model === HAIKU);
+
+  it.each([
+    ["only a task_notification", false],
+    ["a task_updated and a task_notification", true],
+  ])(
+    "has a subagent's calls once, on its own session before it is idle, at %s",
+    async (_w, patched) => {
+      await storeRun();
+
+      const { sent } = await promptOnce({ subagents: {}, ...TOKEN_USAGE }, subagentRun(patched));
+
+      expect(subagentCalls(sent)).toEqual([
+        { sessionId: LAUNCH.agentId, update: transcriptCallUsage(10) },
+        { sessionId: LAUNCH.agentId, update: transcriptCallUsage(25) },
+      ]);
+      const idleAt = sent.findIndex(
+        ({ update }) => update.sessionId === LAUNCH.agentId && update.state?.state === "idle",
+      );
+      expect(idleAt).toBeGreaterThan(sent.indexOf(subagentCalls(sent)[1]));
+    },
+  );
+
+  it("has a subagent's calls on the root for a client without child sessions", async () => {
+    await storeRun();
+
+    const { sent } = await promptOnce(TOKEN_USAGE, subagentRun(true));
+
+    expect(subagentCalls(sent)).toEqual([
+      { sessionId: SESSION, update: transcriptCallUsage(10) },
+      { sessionId: SESSION, update: transcriptCallUsage(25) },
+    ]);
+  });
+
+  it("reads no subagent transcript for a client that did not declare it", async () => {
+    await storeRun();
+
+    const { sent } = await promptOnce({ subagents: {} }, subagentRun(true));
+
+    expect(ofKind(sent, "token_usage")).toEqual([]);
+  });
+
+  it("is not sent for the calls of a replayed conversation", async () => {
+    const { updates } = await loaded(TOKEN_USAGE);
+
+    expect(updates().filter((u) => u.sessionUpdate === "token_usage")).toEqual([]);
   });
 });

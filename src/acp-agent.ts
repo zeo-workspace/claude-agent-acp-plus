@@ -60,6 +60,7 @@ import {
   type ClientCapabilities,
   type InitializeRequest,
   type PromptResponse,
+  type PromptUsage,
   type RewindSessionRequest,
   type RewindSessionResponse,
 } from "./acp-v1-kept.js";
@@ -356,6 +357,16 @@ import { type SubagentForm, subagentForm } from "./acp-subagents.js";
 import { ChildSessionRouter, childStopReasonOf } from "./child-sessions.js";
 import { readSubagentLaunches, type SubagentLaunchRecord } from "./child-session-history.js";
 import { findTranscript } from "./transcript-path.js";
+import {
+  snapshotAfterDelta,
+  snapshotFromUsage,
+  tallyTotal,
+  totalTokens,
+  ZERO_USAGE,
+  type AccumulatedUsage,
+  type UsageSnapshot,
+} from "./session-usage.js";
+import { cumulativeUsage, TokenUsageReports } from "./token-usage.js";
 import { parseToolResultMeta } from "./tool-result-meta.js";
 import {
   HookActivity,
@@ -428,27 +439,6 @@ export interface Logger {
   log: (...args: any[]) => void;
   error: (...args: any[]) => void;
 }
-
-type AccumulatedUsage = {
-  inputTokens: number;
-  outputTokens: number;
-  cachedReadTokens: number;
-  cachedWriteTokens: number;
-};
-
-type UsageSnapshot = {
-  input_tokens: number;
-  output_tokens: number;
-  cache_read_input_tokens: number;
-  cache_creation_input_tokens: number;
-};
-
-const ZERO_USAGE = Object.freeze({
-  input_tokens: 0,
-  output_tokens: 0,
-  cache_read_input_tokens: 0,
-  cache_creation_input_tokens: 0,
-});
 
 /** The window reported before Claude Code has said what it is: the background
  *  `getContextUsage` read at session creation and at every model switch, then
@@ -3300,7 +3290,10 @@ export class ClaudeAcpAgent {
       turn.resolve = (result) => {
         // Before the response: the client holds the end cursor when the turn has ended.
         this.announceEndCursor(params.sessionId, session.lastEntryUuid);
-        resolve(result);
+        // A client that takes `token_usage` updates got the turn's tokens in them.
+        const ended = { ...result };
+        if (this.reportsTokenUsage()) delete ended.usage;
+        resolve(ended);
         completeTurn();
       };
       turn.reject = (error) => {
@@ -4278,6 +4271,12 @@ export class ClaudeAcpAgent {
     );
   }
 
+  /** Whether the client declared `session.tokenUsage`. One that did not, such as
+   *  Zeo 0.68.0, gets `usage` on the prompt response instead. */
+  private reportsTokenUsage(): boolean {
+    return this.clientCapabilities?.session?.tokenUsage != null;
+  }
+
   /** A subagent task ended: its child, if it has one, goes idle (story 065, R2.4). */
   private async settleChildSession(taskId: string, status: string | undefined): Promise<void> {
     const stopReason = childStopReasonOf(status);
@@ -4677,6 +4676,22 @@ export class ClaudeAcpAgent {
       // Live, a message's time is when plus sends it (§6.4); replay stamps the transcript's.
       stampMessageTime(update, new Date().toISOString());
       await this.client.sessionUpdate(notification);
+    };
+
+    const tokenUsage = this.reportsTokenUsage()
+      ? new TokenUsageReports(
+          session.queryOptions?.env?.CLAUDE_CONFIG_DIR ?? CLAUDE_CONFIG_DIR,
+          params.sessionId,
+          this.logger,
+        )
+      : undefined;
+    /** Reports the model calls of a subagent whose run ended, before that end:
+     *  on the root session for a subagent without a child session. */
+    const reportSubagentCalls = async (taskId: string, status: string) => {
+      if (!tokenUsage || !session.liveBackgroundTasks.get(taskId)?.isSubagent) return;
+      const updates = await tokenUsage.subagentCalls(taskId, status);
+      const sessionId = this.childSessions?.isChild(taskId) ? taskId : params.sessionId;
+      for (const update of updates) await sendUpdate({ sessionId, update });
     };
 
     let pendingWorkerShutdown = false;
@@ -5750,6 +5765,9 @@ export class ClaudeAcpAgent {
         // Sent by a CLI newer than the pinned SDK, whose union does not list it.
         if (message.type === "system" && UNUSED_NEWER_SUBTYPES.has(message.subtype)) continue;
 
+        const modelCall = tokenUsage?.modelCall(message);
+        if (modelCall) await sendUpdate({ sessionId: params.sessionId, update: modelCall });
+
         switch (message.type) {
           case "system":
             switch (message.subtype) {
@@ -6409,6 +6427,7 @@ export class ClaudeAcpAgent {
                   );
                   break;
                 }
+                await reportSubagentCalls(message.task_id, message.status);
                 // The task settled — no further tool calls can originate
                 // from it, so its registry entry can be dropped.
                 session.liveBackgroundTasks.delete(message.task_id);
@@ -6455,6 +6474,7 @@ export class ClaudeAcpAgent {
                   message.patch.status === "failed" ||
                   message.patch.status === "killed"
                 ) {
+                  await reportSubagentCalls(message.task_id, message.patch.status);
                   session.liveBackgroundTasks.delete(message.task_id);
                   await this.settleChildSession(message.task_id, message.patch.status);
                   // Usually first: the notification with its summary follows
@@ -6950,6 +6970,7 @@ export class ClaudeAcpAgent {
                       amount: message.total_cost_usd,
                       currency: "USD",
                     },
+                    cumulativeUsage: cumulativeUsage(message.modelUsage),
                     ...(message.origin && {
                       _meta: { "_claude/origin": message.origin },
                     }),
@@ -7378,20 +7399,10 @@ export class ClaudeAcpAgent {
                   lastAssistantModel = model;
                 }
               } else {
-                const usage = message.event.usage;
-                const prev: Readonly<UsageSnapshot> = lastAssistantUsage ?? ZERO_USAGE;
-                // Per Anthropic API, message_delta usage fields are *cumulative*;
-                // nullable fields (input_tokens and the cache fields) fall back
-                // to the prior snapshot when the server omits them from this
-                // delta. Only output_tokens is guaranteed non-null.
-                lastAssistantUsage = {
-                  input_tokens: usage.input_tokens ?? prev.input_tokens,
-                  output_tokens: usage.output_tokens,
-                  cache_read_input_tokens:
-                    usage.cache_read_input_tokens ?? prev.cache_read_input_tokens,
-                  cache_creation_input_tokens:
-                    usage.cache_creation_input_tokens ?? prev.cache_creation_input_tokens,
-                };
+                lastAssistantUsage = snapshotAfterDelta(
+                  lastAssistantUsage ?? ZERO_USAGE,
+                  message.event.usage,
+                );
               }
 
               const nextUsage = totalTokens(lastAssistantUsage);
@@ -11670,31 +11681,8 @@ function shouldEmitRawMessage(
   );
 }
 
-function sessionUsage(session: Session) {
-  return {
-    inputTokens: session.accumulatedUsage.inputTokens,
-    outputTokens: session.accumulatedUsage.outputTokens,
-    cachedReadTokens: session.accumulatedUsage.cachedReadTokens,
-    cachedWriteTokens: session.accumulatedUsage.cachedWriteTokens,
-    totalTokens:
-      session.accumulatedUsage.inputTokens +
-      session.accumulatedUsage.outputTokens +
-      session.accumulatedUsage.cachedReadTokens +
-      session.accumulatedUsage.cachedWriteTokens,
-  };
-}
-
-/** Sum all four fields as a proxy for post-turn context occupancy: the current
- *  turn's output becomes next turn's input. Per the Anthropic API, input_tokens
- *  excludes cache tokens — cache_read and cache_creation are reported
- *  separately — so summing all four is not double-counting. */
-function totalTokens(usage: UsageSnapshot): number {
-  return (
-    usage.input_tokens +
-    usage.output_tokens +
-    usage.cache_read_input_tokens +
-    usage.cache_creation_input_tokens
-  );
+function sessionUsage(session: Session): PromptUsage {
+  return { ...session.accumulatedUsage, totalTokens: tallyTotal(session.accumulatedUsage) };
 }
 
 /** Error kinds this adapter invents itself, alongside the SDK's categorical
@@ -11723,28 +11711,6 @@ function errorKindData(
 ): { errorKind: AgentErrorKind; rateLimit?: SDKRateLimitInfo } | undefined {
   if (!errorKind) return undefined;
   return errorKind === "rate_limit" && rateLimit ? { errorKind, rateLimit } : { errorKind };
-}
-
-/** Project a nullable API usage object into our non-null snapshot shape.
- *  Both SDK message_start and assistant message `usage` have `number | null`
- *  cache fields; we coerce absent values to 0 so `totalTokens` never hits
- *  NaN. `input_tokens`/`output_tokens` are typed `number` by the SDK but
- *  synthetic or third-party-backend stream events have been observed emitting
- *  them as null/undefined — coerce those too so a malformed upstream event
- *  can't leak NaN into the wire `used` field. Delta events have different
- *  semantics (cumulative + prev fallback) and are handled inline. */
-function snapshotFromUsage(usage: {
-  input_tokens?: number | null;
-  output_tokens?: number | null;
-  cache_read_input_tokens?: number | null;
-  cache_creation_input_tokens?: number | null;
-}): UsageSnapshot {
-  return {
-    input_tokens: usage.input_tokens ?? 0,
-    output_tokens: usage.output_tokens ?? 0,
-    cache_read_input_tokens: usage.cache_read_input_tokens ?? 0,
-    cache_creation_input_tokens: usage.cache_creation_input_tokens ?? 0,
-  };
 }
 
 /**
