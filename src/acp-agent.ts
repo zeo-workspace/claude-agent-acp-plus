@@ -159,6 +159,7 @@ import {
 import { agentName } from "./agent-name.js";
 import { questionRoutingResumeHook, withQuestionRouting } from "./question-routing.js";
 import { filterDeprecatedModels } from "./model-deprecation.js";
+import { envModelOf, modelToAlias } from "./model-order.js";
 import { filterSupersededModels } from "./model-recency.js";
 import { SettingsManager } from "./settings.js";
 import { ContextCompactionMetadata } from "./context-compaction-meta.js";
@@ -11353,10 +11354,11 @@ export class ClaudeAcpAgent {
     // CLI under its full id (`claude-fable-5-1` in the report, `claude-fable-5-2`
     // in the live probe), with no `fable` row, while a new session lists it as
     // `fable`. Relabel it before every list below is built, so new and resumed
-    // sessions offer the same value and a client's saved choice holds.
+    // sessions offer the same value and a client's saved choice holds. A row the
+    // user pinned by that id keeps it, as in a new session (upstream #1794).
     const sdkModels = aliasResumedModelRow(
       initializationResult.models,
-      (await resumedTranscript)?.model,
+      modelToAlias((await resumedTranscript)?.model, settingsManager.getSettings(), options.model),
     );
     // The CATALOG: allowlist-applied (when configured) but deprecation-
     // UNfiltered. Preference resolution (`resolveModelPreference`) and
@@ -11401,6 +11403,7 @@ export class ClaudeAcpAgent {
       creationOpts.resume,
       creationOpts.resume === undefined ? await readAppliedModel(q) : undefined,
       resumedTranscript,
+      options.model,
     );
 
     // Resolve the current model's capabilities separately from the stable
@@ -12460,6 +12463,21 @@ export function matchResumedModel(models: ModelInfo[], liveModel: string): Model
   );
 }
 
+/** The row the client's `model` option names, unless Claude Code runs another
+ *  model (a managed policy can bar the one asked for). By its exact value:
+ *  `opus` and `default` can run the same model, and the client chose one. */
+function clientModelRow(
+  models: ModelInfo[],
+  clientModel: string,
+  runs: string | undefined,
+): ModelInfo | undefined {
+  const named = models.find((model) => model.value === clientModel);
+  if (!named || !runs) return named;
+  // Without the context hint: a report can drop it, and the row still holds.
+  const bare = (id: string) => stripContextHints(canonicalizeModelId(id));
+  return bare(named.resolvedModel ?? named.value) === bare(runs) ? named : undefined;
+}
+
 /** The model families whose bare name the CLI lists as an alias row. */
 const MODEL_FAMILY_ALIASES: ReadonlySet<string> = new Set(["opus", "sonnet", "haiku", "fable"]);
 
@@ -12740,6 +12758,8 @@ async function readResumedLiveModel(
   sessionId?: string,
   /** The transcript read the caller already started, if any. */
   transcriptRead?: Promise<ResumedSessionSnapshot>,
+  /** The query's `model` option. The CLI runs it over the transcript's model. */
+  clientModel?: string,
 ): Promise<{
   model: ModelInfo | null;
   contextWindow: number | null;
@@ -12774,6 +12794,16 @@ async function readResumedLiveModel(
   const timing = sessionId ? new SessionTiming(logger, "resume-model", sessionId) : null;
   const transcriptModel =
     transcript.status === "fulfilled" ? (transcript.value.model ?? null) : null;
+  const rowOf = (reported?: string) => {
+    if (clientModel) {
+      const named = clientModelRow(models, clientModel, reported);
+      return named ?? matchResumedModel(models, reported || clientModel);
+    }
+    // Transcript first: both name the same running model, and the transcript
+    // is the record the CLI itself resumes from.
+    const running = transcriptModel || reported;
+    return running ? matchResumedModel(models, running) : null;
+  };
   timing?.phase(
     "read-transcript",
     ` model=${transcriptModel ?? "unknown"} outcome=${transcript.status}`,
@@ -12782,9 +12812,10 @@ async function readResumedLiveModel(
   if (usageResult.status === "rejected") {
     timing?.phase("context-usage", " outcome=rejected");
     logger.error("Failed to read the resumed session's live model:", usageResult.reason);
-    // The transcript still answers the model even though the report did not.
+    // The transcript (or the client's option) still answers the model even
+    // though the report did not.
     return {
-      model: transcriptModel ? matchResumedModel(models, transcriptModel) : null,
+      model: rowOf(),
       contextWindow: null,
       contextUsedTokens: null,
     };
@@ -12794,11 +12825,7 @@ async function readResumedLiveModel(
   timing?.phase("context-usage", ` model=${usage.model ?? "unknown"}`);
   {
     return {
-      // Transcript first: both name the same running model, and the transcript
-      // is the record the CLI itself resumes from.
-      model:
-        (transcriptModel ? matchResumedModel(models, transcriptModel) : null) ??
-        (usage.model ? matchResumedModel(models, usage.model) : null),
+      model: rowOf(usage.model),
       contextWindow: usage.rawMaxTokens > 0 ? usage.rawMaxTokens : null,
       // Deliberately NOT the `> 0` test the window uses: the two zeros say
       // different things. A window of zero tokens is not a window, so 0 there
@@ -12845,6 +12872,8 @@ async function getAvailableModels(
   /** The resumed transcript, already being read by `createSession`; reused so
    *  the file is not read twice. */
   resumedTranscript?: Promise<ResumedSessionSnapshot>,
+  /** The `model` option the query was started with (upstream #1751). */
+  clientModel?: string,
 ): Promise<{
   modelState: SessionModelState;
   resumedContextWindow: number | null;
@@ -12874,21 +12903,22 @@ async function getAvailableModels(
   // window and occupancy, so a resume that skipped it still owes one read.
   let resumedLiveRead = false;
 
-  // Model priority (highest to lowest):
-  // 1. ANTHROPIC_MODEL: the settings `env` block wins over the launch environment, and an
-  //    empty value there falls through to settings.model (upstream #1767)
-  // 2. settings.model (user configuration)
-  // 3. the resumed session's live model (resumed sessions only)
-  // 4. models[0] (default first model)
-  const rawEnvModel = settings.env?.ANTHROPIC_MODEL ?? process.env.ANTHROPIC_MODEL;
-  const envModel = typeof rawEnvModel === "string" && rawEnvModel.trim() ? rawEnvModel : undefined;
-  if (envModel) {
+  // Priority: see `model-order.ts`. The client's model needs no `setModel`: the
+  // query was started with it, so what follows only finds its row. The resumed
+  // conversation outranks `settings.model`, as in Claude Code (upstream #1904):
+  // re-asserting that setting moved a reopened thread to another model.
+  const envModel = envModelOf(settings);
+  if (clientModel) {
+    currentModel =
+      clientModelRow(models, clientModel, appliedModel) ??
+      (appliedModel ? currentModel : matchResumedModel(models, clientModel));
+  } else if (envModel) {
     const match = resolveModelPreference(models, envModel);
     if (match) {
       currentModel = match;
       resolvedFromInput = envModel;
     }
-  } else if (typeof settings.model === "string") {
+  } else if (typeof settings.model === "string" && !(await resumedTranscript)?.model) {
     const match = resolveSettingsModel(models, settings.model, logger);
     if (match) {
       currentModel = match;
@@ -12897,7 +12927,7 @@ async function getAvailableModels(
   }
 
   // A resumed session restores the model it was previously running (the CLI
-  // re-reads it from the transcript), so without an env/settings override the
+  // re-reads it from the transcript), so without an override above the
   // freshly-computed default above can disagree with what the session actually
   // runs — session/load then reports a model the session isn't using (issue
   // #845). Ask the CLI for the live model and reflect it. No `setModel` here:
@@ -12910,6 +12940,7 @@ async function getAvailableModels(
       logger,
       resumedSessionId,
       resumedTranscript,
+      clientModel,
     );
     currentModel = live.model ?? currentModel;
     resumedContextWindow = live.contextWindow;
@@ -12979,7 +13010,8 @@ async function getAvailableModels(
     }
   }
 
-  // A resume with a model pinned (ANTHROPIC_MODEL or settings.model) took the
+  // A resume with a model re-asserted above (ANTHROPIC_MODEL, or settings.model
+  // when the transcript names none) took the
   // re-assert branch and never read the live report, which is also where the
   // window and the occupancy come from: the ring of a reopened thread drew
   // `used: 0` until the next turn (Zeo next §6.15). Read them now, after the
