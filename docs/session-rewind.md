@@ -9,6 +9,10 @@ It is the in-place counterpart of `_claude/rewind`, which answers the same wish 
 session and is unchanged. Ported from the upstream adapter (#1848, #1853), ACP v1 only: this adapter
 has no ACP v2 surface, and upstream's AIR `_session/rewind` extension is not ported.
 
+The ACP SDK dropped the method from its v1 schema in 2.16: the RFD went on in ACP v2 only. This
+adapter keeps it on v1, with the same JSON, through its own types and parser
+(`src/acp-v1-kept.ts`).
+
 ## Capability
 
 - The client opts in with `clientCapabilities.session.rewind` (any non-null value, `{}` is enough)

@@ -5,7 +5,6 @@ import {
   AuthMethod,
   AvailableCommand,
   CancelNotification,
-  ClientCapabilities,
   CompleteElicitationNotification,
   CreateElicitationRequest,
   CreateElicitationResponse,
@@ -13,7 +12,6 @@ import {
   DisableProviderResponse,
   ForkSessionRequest,
   ForkSessionResponse,
-  InitializeRequest,
   InitializeResponse,
   ListProvidersRequest,
   ListProvidersResponse,
@@ -28,7 +26,6 @@ import {
   NewSessionRequest,
   NewSessionResponse,
   PromptRequest,
-  PromptResponse,
   ProviderInfo,
   ReadTextFileRequest,
   ReadTextFileResponse,
@@ -39,8 +36,6 @@ import {
   RequestPermissionResponse,
   ResumeSessionRequest,
   ResumeSessionResponse,
-  RewindSessionRequest,
-  RewindSessionResponse,
   SessionConfigOption,
   SessionModeState,
   SessionNotification,
@@ -55,8 +50,19 @@ import {
   WriteTextFileRequest,
   WriteTextFileResponse,
   StopReason,
+  Stream,
   McpOverAcpCaller,
 } from "@agentclientprotocol/sdk/unstable";
+import {
+  keepRewindCapability,
+  parseRewindSessionRequest,
+  SESSION_REWIND_METHOD,
+  type ClientCapabilities,
+  type InitializeRequest,
+  type PromptResponse,
+  type RewindSessionRequest,
+  type RewindSessionResponse,
+} from "./acp-v1-kept.js";
 import { AUTO_MODE_ASKS, isFailedResult } from "./result-failure.js";
 import { readSkippedSettings, rejectSkippedSettings } from "./skipped-settings.js";
 import {
@@ -3783,7 +3789,7 @@ export class ClaudeAcpAgent {
    * this request, puts them back.
    */
   async rewindSession(params: RewindSessionRequest): Promise<RewindSessionResponse> {
-    if (!this.supportsRewind()) throw RequestError.methodNotFound(methods.agent.session.rewind);
+    if (!this.supportsRewind()) throw RequestError.methodNotFound(SESSION_REWIND_METHOD);
     const { sessionId, cursorId } = (params ?? {}) as Partial<RewindSessionRequest>;
     if (typeof sessionId !== "string" || sessionId.length === 0) {
       throw RequestError.invalidParams(undefined, "session/rewind requires a non-empty sessionId");
@@ -14147,8 +14153,12 @@ export function runAcp(logger?: Logger) {
   const input = nodeToWebWritable(process.stdout);
   const output = nodeToWebReadable(process.stdin);
 
-  const stream = ndJsonStream(input, output);
+  return serveAcp(ndJsonStream(input, output), logger);
+}
 
+/** Serves one ACP connection over `stream`. */
+export function serveAcp(stream: Stream, logger?: Logger) {
+  const kept = keepRewindCapability(stream);
   // `connect(...)` returns a connection-scoped peer handle (`connection.client`)
   // that stays valid for the whole connection, so the agent captures it once.
   // Handlers close over `agent`, which is assigned synchronously right after
@@ -14164,7 +14174,7 @@ export function runAcp(logger?: Logger) {
     clientInfo: { name: agentName, version: packageJson.version },
   });
   const connection = acpAgent({ name: agentName })
-    .onRequest(methods.agent.initialize, (ctx) => agent.initialize(ctx.params))
+    .onRequest(methods.agent.initialize, (ctx) => agent.initialize(kept.restore(ctx.params)))
     .onRequest(methods.agent.session.new, (ctx) => agent.newSession(ctx.params))
     .onRequest(methods.agent.session.load, (ctx) => agent.loadSession(ctx.params))
     .onRequest(methods.agent.session.fork, (ctx) => agent.unstable_forkSession(ctx.params))
@@ -14183,7 +14193,11 @@ export function runAcp(logger?: Logger) {
     .onRequest(methods.agent.logout, (ctx) => agent.logout(ctx.params))
     // Before `session/prompt`: the rewind takes its lock in the tick of the
     // request, so a prompt sent right after it waits for it.
-    .onRequest(methods.agent.session.rewind, (ctx) => agent.rewindSession(ctx.params))
+    .onRequest<RewindSessionRequest, RewindSessionResponse>(
+      SESSION_REWIND_METHOD,
+      { parse: parseRewindSessionRequest },
+      (ctx) => agent.rewindSession(ctx.params),
+    )
     .onRequest(methods.agent.session.prompt, (ctx) =>
       runPromptWithCancellation(agent, ctx.params, ctx.signal),
     )
@@ -14240,7 +14254,7 @@ export function runAcp(logger?: Logger) {
       { parse: parseGoalRequest },
       (ctx) => agent.goal(ctx.params),
     )
-    .connect(stream);
+    .connect(kept.stream);
 
   agent = new ClaudeAcpAgent(new ClientConnection(connection.client, mcpCaller), logger);
   return { connection, agent };
