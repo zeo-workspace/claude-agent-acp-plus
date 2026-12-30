@@ -286,6 +286,7 @@ import {
   MAX_NOTICE_TITLE_LENGTH,
   normalizeNoticeText,
   noticeOrTranscriptUpdate,
+  noticeUpdate,
   sentenceCase,
   type SessionNotice,
   splitNoticeText,
@@ -358,6 +359,7 @@ import { type SubagentForm, subagentForm } from "./acp-subagents.js";
 import { ChildSessionRouter, childStopReasonOf } from "./child-sessions.js";
 import { readSubagentLaunches, type SubagentLaunchRecord } from "./child-session-history.js";
 import { CLOSED_QUERY_EXIT_LIMIT_MS, closedQueryEnded } from "./closed-query.js";
+import { ApiRetryNotices, wholeSeconds } from "./api-retry.js";
 import { listedCwd } from "./session-list.js";
 import { findTranscript } from "./transcript-path.js";
 import {
@@ -4669,6 +4671,7 @@ export class ClaudeAcpAgent {
     // events, not something the model said. Clients on the notice contract get
     // them as `notice` updates; the rest keep the bold-label transcript line.
     const supportsNotices = clientSupportsNotices(this.clientCapabilities);
+    const apiRetryNotices = new ApiRetryNotices();
     /** Tool uses whose progress already produced a notice: the SDK marks
      *  repeated `informational` progress for one tool use with its
      *  `tool_use_id` so hosts can collapse them; a notice has no lifecycle to
@@ -5683,6 +5686,8 @@ export class ClaudeAcpAgent {
           return;
         }
 
+        apiRetryNotices.observe(message);
+
         if (
           session.emitRawSDKMessages &&
           shouldEmitRawMessage(session.emitRawSDKMessages, message)
@@ -6576,14 +6581,22 @@ export class ClaudeAcpAgent {
                 // Todo: process via status api: https://docs.claude.com/en/docs/claude-code/hooks#hook-output
                 break;
               case "api_retry": {
+                // A client with typed failures keeps those: the warning turns
+                // into the turn's failure under the same id.
+                if (supportsNotices && !supportsAirSessionFailures(this.clientCapabilities)) {
+                  const notice = apiRetryNotices.next(message);
+                  if (notice) {
+                    await sendUpdate({ sessionId: params.sessionId, update: noticeUpdate(notice) });
+                  }
+                  break;
+                }
                 // `no_response` (SDK 0.3.261+): the API sent no response headers
                 // within the first-byte window, so this retry waits longer for
                 // them. Say so -- "attempt 1 of 1" alone reads like a final
                 // failure, and the wait is what the user is about to sit
                 // through.
-                const seconds = (ms: number) => `${Math.max(1, Math.round(ms / 1000))}s`;
                 const noResponse = message.no_response
-                  ? ` No response after ${seconds(message.no_response.waited_ms)}; waiting up to ${seconds(message.no_response.retry_wait_ms)}.`
+                  ? ` No response after ${wholeSeconds(message.no_response.waited_ms)}; waiting up to ${wholeSeconds(message.no_response.retry_wait_ms)}.`
                   : "";
                 const title =
                   message.error_status === null
