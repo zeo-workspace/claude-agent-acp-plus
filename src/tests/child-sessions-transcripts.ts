@@ -26,6 +26,8 @@ export type TranscriptChild = {
   prompt: string;
   /** What the subagent said: its transcript's one assistant message. */
   said: string;
+  /** The content blocks of that message, when it is not `said` as one text block. */
+  content?: unknown[];
 };
 
 const projectDir = (configDir: string, cwd: string) =>
@@ -132,7 +134,7 @@ export async function writeSessionWithChildren(
           type: "message",
           role: "assistant",
           model: "claude-test",
-          content: [{ type: "text", text: child.said }],
+          content: child.content ?? [{ type: "text", text: child.said }],
         },
       },
     ];

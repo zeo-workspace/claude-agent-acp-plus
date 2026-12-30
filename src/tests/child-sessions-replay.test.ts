@@ -36,6 +36,7 @@ import {
   NESTED_CAPABILITIES,
   RFD_CAPABILITIES,
 } from "./child-sessions-connection.js";
+import { thinkingSignature } from "./helpers.js";
 import { type TranscriptChild, writeSessionWithChildren } from "./child-sessions-transcripts.js";
 
 const configDir = vi.hoisted(() => {
@@ -121,6 +122,20 @@ describe("child sessions — replay and restore (R4.1, R4.2, R4.3)", () => {
     const named = subagentUpdates(c.updates).map((n) => u(n).sessionId);
     expect(named).not.toContain(PARSER.toolUseId);
     expect(named).not.toContain(TWIN.toolUseId);
+  });
+
+  it("replays the prose a child wrote between tool calls as its reply, not as a thought", async () => {
+    const signature = thinkingSignature("narration");
+    // Its own id: PARENT is also in the folders the earlier tests wrote.
+    const narrated = "3c1e5a7b-9d2f-4b6c-8e0a-1f3d5b7c9e2a";
+    await writeSessionWithChildren(configDir, cwd, narrated, [
+      { ...PARSER, content: [{ type: "thinking", thinking: "I'll grep.\n\n", signature }] },
+    ]);
+    const c = await connect(RFD_CAPABILITIES);
+    await c.agent.loadSession({ sessionId: narrated, cwd, mcpServers: [] });
+
+    expect(agentTextOn(c.updates, PARSER.agentId)).toBe("I'll grep.");
+    expect(c.updates.map((n) => u(n).sessionUpdate)).not.toContain("agent_thought_chunk");
   });
 
   it("replays each child's transcript on its own session, after its announcement, and not on the parent's", async () => {
