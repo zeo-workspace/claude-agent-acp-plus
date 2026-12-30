@@ -7633,8 +7633,11 @@ export class ClaudeAcpAgent {
                 // ordering is CLI-dependent, and a frame whose stop_details
                 // was dropped (the case the banner backup exists for) must
                 // not clobber the seed back to null.
-                lastRefusalExplanation =
-                  message.message.stop_details?.explanation ?? lastRefusalExplanation;
+                // Only the refusal member of the union carries `explanation`.
+                const details = message.message.stop_details;
+                if (details && "explanation" in details) {
+                  lastRefusalExplanation = details.explanation ?? lastRefusalExplanation;
+                }
               }
             }
 
