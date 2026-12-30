@@ -357,6 +357,7 @@ import { withPrecompactHistory } from "./compacted-history.js";
 import { type SubagentForm, subagentForm } from "./acp-subagents.js";
 import { ChildSessionRouter, childStopReasonOf } from "./child-sessions.js";
 import { readSubagentLaunches, type SubagentLaunchRecord } from "./child-session-history.js";
+import { CLOSED_QUERY_EXIT_LIMIT_MS, closedQueryEnded } from "./closed-query.js";
 import { findTranscript } from "./transcript-path.js";
 import {
   snapshotAfterDelta,
@@ -3905,6 +3906,7 @@ export class ClaudeAcpAgent {
     resumeSessionAt: string,
   ): Promise<void> {
     const replaced = session.query;
+    const reader = session.consumer;
     await this.recreateSessionQuery(sessionId, session, { resumeSessionAt });
     if (session.query === replaced) {
       throw new Error("the query that resumes at the cursor did not start");
@@ -3919,6 +3921,14 @@ export class ClaudeAcpAgent {
     session.liveBackgroundTasks.clear();
     // The conversation ends at the cut: the next end cursor lies after it.
     session.lastEntryUuid = resumeSessionAt;
+    // As it exits, the old process names the dropped branch in the transcript.
+    // After a second rewind wrote its own line there, that late one would make
+    // the next process load the dropped branch (upstream #1907).
+    if (!(await closedQueryEnded(replaced, reader, CLOSED_QUERY_EXIT_LIMIT_MS))) {
+      this.logger.error(
+        `[session/rewind] sessionId=${logValue(sessionId)} outcome=old_process_still_running waited_ms=${CLOSED_QUERY_EXIT_LIMIT_MS}`,
+      );
+    }
     // Before `session_rewound`: the subagents of the closed query ended with it.
     await this.childSessions?.settleStoppedByRewind(sessionId);
     // Claude Code can run cycles of its own on the new query before the next
