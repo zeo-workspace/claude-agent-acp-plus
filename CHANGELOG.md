@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.46.0](https://github.com/zeo-workspace/claude-agent-acp-plus/compare/v0.45.1...v0.46.0) (2026-12-30)
+
+
+### Features
+
+* report token usage per model call and per session ([0147f7c](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/0147f7c9fdde895113b68fa90ad286a4acd4a89e))
+* say when a turn waits for the API, once per wait ([60b0872](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/60b0872cf68125b05060d65b5a02dbf5317db8c2))
+
+
+### Bug Fixes
+
+* a reopened session does not come back in bypass mode ([b7d9cc4](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/b7d9cc405fb489f96f5d2d8064e1f59f0fde0002))
+* a reopened session does not take bypass from the user's settings ([0bc429e](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/0bc429e1ce124065325ed7308cf38c82e26f2d7b))
+* a rewind answers once the process it replaced has exited ([c2816f4](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/c2816f4a0630ef8d64dacff0502bce6c7e0fbc33))
+* list sessions that start with an image or come from another machine ([438865e](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/438865e6c16c1c8555f75cbd9583331bb5ef75c8))
+* one order for a session's model, the conversation before the settings ([8ba1d4b](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/8ba1d4b1f5e4417877acf6aa2a18942e11a280a7))
+* prose between tool calls is part of the reply, and a reply is sent once ([cffc105](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/cffc105ff897db2015ac29b4c00a2f649335d9f7))
+* **security:** refuse unsafe session ids and stop hooks from waiting for the client ([963ce3e](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/963ce3e6c5ae91062e08f38da92531eaafd88749))
+
+
+### Miscellaneous Chores
+
+* **deps:** bump google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml ([#315](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/315)) ([3046f30](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/3046f306604bee2bf80523749569ab23546b62b5))
+* **deps:** move to ACP SDK 2.16.1 and keep session/rewind and usage on v1 ([6d6a77f](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/6d6a77f9a9f8bb6e3d2d7fb24c332b4febe20629))
+* **deps:** update the minor group, hono and minimatch ([#313](https://github.com/zeo-workspace/claude-agent-acp-plus/issues/313)) ([2d95bb5](https://github.com/zeo-workspace/claude-agent-acp-plus/commit/2d95bb5ab331a57e9bdcbb941c94a8417548d753))
+
 ## [0.45.1](https://github.com/zeo-workspace/claude-agent-acp-plus/compare/v0.45.0...v0.45.1) (2026-12-23)
 
 
