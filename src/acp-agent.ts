@@ -358,6 +358,7 @@ import { type SubagentForm, subagentForm } from "./acp-subagents.js";
 import { ChildSessionRouter, childStopReasonOf } from "./child-sessions.js";
 import { readSubagentLaunches, type SubagentLaunchRecord } from "./child-session-history.js";
 import { CLOSED_QUERY_EXIT_LIMIT_MS, closedQueryEnded } from "./closed-query.js";
+import { listedCwd } from "./session-list.js";
 import { findTranscript } from "./transcript-path.js";
 import {
   snapshotAfterDelta,
@@ -2905,10 +2906,11 @@ export class ClaudeAcpAgent {
     const sessions = [];
 
     for (const session of sdk_sessions) {
-      if (!session.cwd) continue;
+      const cwd = await listedCwd(session, params.cwd);
+      if (!cwd) continue;
       sessions.push({
         sessionId: session.sessionId,
-        cwd: session.cwd,
+        cwd,
         title: sanitizeTitle(session.summary),
         updatedAt: new Date(session.lastModified).toISOString(),
       });
