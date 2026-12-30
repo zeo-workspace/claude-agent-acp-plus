@@ -132,6 +132,9 @@ advertised.
 - `warning` means the operation may still succeed and normally has no actions while recovery is in
   progress. It does not terminate the turn. SDK `api_retry` progress reuses the active turn failure id;
   a later terminal failure updates that record with a higher revision.
+  A client that advertises `clientCapabilities.session.notices` and not `sessionFailure` gets an ACP
+  `notice` instead: one per wait for the API, not one per attempt, and one more when the wait is for
+  the usage limit to reset.
 - `error` means the operation cannot continue without user action or another request.
 
 Severity is always explicit.
