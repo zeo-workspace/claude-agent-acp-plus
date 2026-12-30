@@ -133,6 +133,8 @@ replaced.
 - The new query starts before the old one is closed (upstream v1 closes first). A replacement that
   fails therefore leaves the session, and its background work, as they were; there is no recovery
   resume and no session loss.
-- The agent does not wait for the old process to exit before it answers.
+- The agent waits for the old process to exit before it answers, as upstream does, and for at most
+  3 seconds. A process that hangs longer can make a second rewind right after the first one fail
+  with `-32603`; the conversation then stays as it was.
 - Display terminals of background commands are not ended one by one; the task feed reports the end
   of the tasks that the old query held.

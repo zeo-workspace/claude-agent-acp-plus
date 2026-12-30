@@ -212,6 +212,28 @@ describe("session/rewind on a live v1 session", () => {
     expect(session.inPlaceRewind).toBeUndefined();
   });
 
+  // Upstream #1907: as it exits, the old process names the dropped branch in
+  // the transcript, and a second rewind would resume there.
+  it("answers only once the process of the closed query has exited", async () => {
+    const { c, session, sent, rewind } = await liveSession(REWIND);
+    const { script } = lastCaptured();
+    session.query.close = () => {
+      script.closed = true;
+    };
+    c.updates.length = 0;
+
+    let answered = false;
+    const response = rewind(`before:${sent[1]}`).then(() => (answered = true));
+    await waitFor(() => script.closed, "the old query is closed");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(answered).toBe(false);
+    expect(kinds(c.updates)).not.toContain("session_rewound");
+
+    script.out.end();
+    await response;
+    expect(kinds(c.updates)).toContain("session_rewound");
+  });
+
   it("re-issues the cursor of the edited prompt where the dropped one lay, and rewinds a second time", async () => {
     const { c, s, session, sent, replies, rewind, track } = await liveSession(REWIND);
     const anchorOfDropped = cursorUpdates(c.updates).find(
