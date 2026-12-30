@@ -29,6 +29,22 @@ async function exists(file: string): Promise<boolean> {
   }
 }
 
+/**
+ * Whether `sessionId` is one plain file name on every system. An id comes from
+ * the client: `../../x` would name a file outside the project directories, and
+ * its model and mode would be read and logged. Upstream #1876 and PR #1971.
+ */
+function isPlainFileName(sessionId: string): boolean {
+  return (
+    sessionId !== "" &&
+    sessionId !== "." &&
+    sessionId !== ".." &&
+    !sessionId.includes("\0") &&
+    path.posix.basename(sessionId) === sessionId &&
+    path.win32.basename(sessionId) === sessionId
+  );
+}
+
 /** `<configDir>/projects/<any project>/<sessionId>.jsonl` -- where the SDK looks
  *  when `getSessionMessages` is called without a directory.
  *
@@ -41,6 +57,8 @@ export async function findTranscript(
   sessionId: string,
   logger?: TranscriptLookupLogger,
 ): Promise<string | undefined> {
+  // Every path built from a session id starts from the transcript found here.
+  if (!isPlainFileName(sessionId)) return undefined;
   const timing = debugSessionTiming(logger, "transcript-lookup", sessionId);
   const key = `${configDir}\0${sessionId}`;
   const cached = transcriptPathCache.get(key);

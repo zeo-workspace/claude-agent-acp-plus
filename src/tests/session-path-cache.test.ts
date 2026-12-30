@@ -41,6 +41,19 @@ async function writeTranscript(project: string, body = "{}\n"): Promise<string> 
 }
 
 describe("findTranscript cache", () => {
+  // Upstream #1876 and its follow-up PR #1971: an id that is not a plain file name.
+  it.each(["", ".", "..", "../../outside", "..\\..\\outside", "C:outside", "/etc/x", "a\0b"])(
+    "looks nowhere for the id %j",
+    async (sessionId) => {
+      const logger = capturingLogger();
+      await mkdir(path.join(configDir, "projects", "-project"), { recursive: true });
+      await writeFile(path.join(configDir, "outside.jsonl"), "{}\n");
+
+      expect(await findTranscript(configDir, sessionId, logger)).toBeUndefined();
+      expect(logger.lines.join("\n")).not.toContain("projects=");
+    },
+  );
+
   it("scans on the first lookup and answers the second from the cache", async () => {
     const file = await writeTranscript("-b-project");
     await mkdir(path.join(configDir, "projects", "-a-project"), { recursive: true });

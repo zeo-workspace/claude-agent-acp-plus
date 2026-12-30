@@ -108,6 +108,33 @@ describe("createSession options merging", () => {
     expect(capturedOptions!.disallowedTools).toContain("AskUserQuestion");
   });
 
+  // Claude Code pauses until a hook answers, for up to 10 minutes (upstream #1944).
+  it.each([
+    ["TaskCreated", { task_id: "1", task_subject: "Write tests" }, "plan"],
+    ["PostToolUse", { tool_name: "EnterPlanMode" }, "current_mode_update"],
+  ] as const)(
+    "answers a %s hook while the client does not read its update",
+    async (event, input, sessionUpdate) => {
+      const client = createMockClient();
+      const { sessionId } = await new ClaudeAcpAgent(client).newSession({
+        cwd: process.cwd(),
+        mcpServers: [],
+      });
+      const unread = vi.spyOn(client, "sessionUpdate").mockReturnValue(new Promise(() => {}));
+
+      await capturedOptions!.hooks![event]!.at(-1)!.hooks.at(-1)!(
+        { hook_event_name: event, ...input } as any,
+        undefined,
+        { signal: new AbortController().signal },
+      );
+
+      expect(unread).toHaveBeenCalledWith({
+        sessionId,
+        update: expect.objectContaining({ sessionUpdate }),
+      });
+    },
+  );
+
   it("works when user provides no disallowedTools", async () => {
     await agent.newSession({
       cwd: process.cwd(),

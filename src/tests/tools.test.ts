@@ -1106,8 +1106,10 @@ describe("Bash terminal output", () => {
 
       const hookUpdates: any[] = [];
       const mockClientWithUpdate = {
-        sessionUpdate: async (notification: any) => {
+        // Never resolves: the hook must not wait for the client to read (upstream #1944).
+        sessionUpdate: (notification: any) => {
           hookUpdates.push(notification);
+          return new Promise(() => {});
         },
       } as unknown as AcpClient;
 
