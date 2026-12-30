@@ -277,6 +277,63 @@ describe("a fork of a live session starts in its live mode (#1755)", () => {
       expect(startModes).toEqual(["acceptEdits"]);
     });
 
+    const settingsMode = (defaultMode: string) =>
+      fs.promises.writeFile(
+        path.join(tempDir, "settings.json"),
+        JSON.stringify({ permissions: { defaultMode } }),
+      );
+    /** `session/new` with the legacy resume option in its `_meta`. */
+    const newWithResume = ({ sessionId, ...params }: { sessionId: string; cwd: string }) => ({
+      ...params,
+      mcpServers: [],
+      _meta: { claudeCode: { options: { resume: sessionId } } },
+    });
+
+    // The user's own `defaultMode` is for new sessions (operator, 2026-12-30).
+    it.each([
+      ["last prompted in bypass", BYPASS],
+      ["that records no mode", [JSON.stringify({ type: "user", uuid: "p1" })]],
+    ])("does not take bypass from the user's settings in a session %s", async (_what, lines) => {
+      await settingsMode("bypassPermissions");
+      for (const reopen of [
+        (s: Awaited<ReturnType<typeof stored>>) => s.agent.loadSession(s.params),
+        (s: Awaited<ReturnType<typeof stored>>) => s.agent.resumeSession(s.params),
+        (s: Awaited<ReturnType<typeof stored>>) => s.agent.unstable_forkSession(s.params),
+        (s: Awaited<ReturnType<typeof stored>>) => s.agent.newSession(newWithResume(s.params)),
+      ]) {
+        const response = await reopen(await stored(lines));
+        expect(response.modes?.currentModeId).toBe("default");
+        expect(response.modes?.availableModes.map(({ id }) => id)).toContain("bypassPermissions");
+      }
+      expect(startModes).toEqual(["default", "default", "default", "default"]);
+    });
+
+    it("still starts a new session in the settings' bypass", async () => {
+      await settingsMode("bypassPermissions");
+      const { agent, params } = await stored();
+
+      await agent.newSession({ cwd: params.cwd, mcpServers: [] });
+
+      expect(startModes).toEqual(["bypassPermissions"]);
+    });
+
+    it("keeps the bypass of a live new session through a fork and a new start", async () => {
+      await settingsMode("bypassPermissions");
+      const { agent, params } = await stored();
+      const { sessionId } = await agent.newSession({ cwd: params.cwd, mcpServers: [] });
+      await fs.promises.writeFile(
+        path.join(transcriptDir, `${sessionId}.jsonl`),
+        BYPASS.join("\n"),
+      );
+      const cwd = path.join(tempDir, "other");
+      await fs.promises.mkdir(cwd);
+
+      await agent.unstable_forkSession({ sessionId, cwd: params.cwd, mcpServers: [] });
+      await agent.loadSession({ sessionId, cwd, mcpServers: [] });
+
+      expect(startModes).toEqual(Array(3).fill("bypassPermissions"));
+    });
+
     it("still offers bypass, and goes to it when the client asks", async () => {
       const { agent, params } = await stored();
       const response = await agent.loadSession(params);
