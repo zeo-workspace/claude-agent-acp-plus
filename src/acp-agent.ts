@@ -10771,11 +10771,19 @@ export class ClaudeAcpAgent {
     // spawn-time mode -- the SDK rejects bypassPermissions without the flag --
     // and the mode catalog, so all three agree with what the CLI will accept.
     const allowBypass = sessionAllowsBypass(settingsManager.getSettings().permissions);
-    const permissionMode = resolvePermissionMode(
+    const settingsMode = resolvePermissionMode(
       settingsManager.getSettings().permissions?.defaultMode,
       this.logger,
       allowBypass,
     );
+    // A reopened thread does not take bypass from the user's settings either
+    // (item 310): that setting is for new threads, and only the client knows
+    // where this one runs now. A session started again while it is live passes
+    // its own mode in `creationOpts`, so it keeps the bypass the user chose.
+    const permissionMode =
+      creationOpts.resume !== undefined && settingsMode === "bypassPermissions"
+        ? "default"
+        : settingsMode;
     let initialPermissionMode =
       creationOpts.permissionMode === "bypassPermissions" && !allowBypass
         ? "default"

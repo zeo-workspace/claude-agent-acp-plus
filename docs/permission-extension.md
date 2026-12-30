@@ -169,7 +169,8 @@ input alias. The adapter does not invent parallel ids for presentation labels.
 
 A session reopened with `session/load`, `session/resume` or `session/fork` continues in the mode of
 its last prompt, except `bypassPermissions`: it then starts in the mode of a new session
-(`permissions.defaultMode`, or `default`). A client that wants bypass back sets it on the reopened
+(`permissions.defaultMode`, or `default`). A `defaultMode` of `bypassPermissions` counts for new
+sessions only; a reopened one starts in `default` instead. A client that wants bypass back sets it on the reopened
 session. A session that is still live keeps its mode, bypass included, when its Claude query restarts.
 
 Like Claude Code, `ExitPlanMode` offers one elevated keep-context choice by priority: `auto`, then
