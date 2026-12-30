@@ -10951,15 +10951,22 @@ export class ClaudeAcpAgent {
     // A resume or load continues in the mode of the transcript's last prompt
     // (upstream #1218), read from the configuration home this query runs with
     // -- an account overlay keeps its transcripts there. An explicit mode still
-    // wins; a recorded mode this session cannot offer (bypass, here) falls back
-    // to the settings default above.
+    // wins; a recorded mode this session cannot offer falls back to the settings
+    // default above. So does bypass (upstream #1922): the user can have left it
+    // after that prompt, which the transcript does not record, and a client that
+    // reopens the thread outside its sandbox must not find it unattended. The
+    // client that wants it back sets it.
     if (creationOpts.resume !== undefined && creationOpts.permissionMode === undefined) {
       const resumedMode = await readResumedPermissionMode(
         creationOpts.resume,
         (env as Record<string, string | undefined>).CLAUDE_CONFIG_DIR ?? CLAUDE_CONFIG_DIR,
         this.logger,
       );
-      if (resumedMode !== undefined) {
+      if (resumedMode === "bypassPermissions") {
+        this.logger.log(
+          `[session/mode] sessionId=${sessionId} outcome=bypass_not_restored start=${initialPermissionMode}`,
+        );
+      } else if (resumedMode !== undefined) {
         let rejected = false;
         const mode = resolvePermissionMode(
           resumedMode,

@@ -5,6 +5,9 @@
  * `_claude/rewind` copy ends at an older turn, so the copy can record a mode the
  * user has since left -- in the cases below, `bypassPermissions` while the
  * session is live in `plan`.
+ *
+ * And the other half (parity round 30, item 310, upstream #1922): a session that
+ * is not live here never comes back in `bypassPermissions`.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs";
@@ -143,9 +146,9 @@ describe("a fork of a live session starts in its live mode (#1755)", () => {
   it("a whole fork starts in the live mode, not the transcript's bypass", async () => {
     const { agent, sourceId } = await liveSource(
       [user("p1", "bypassPermissions"), assistant("a1")],
-      "plan",
+      "bypassPermissions",
     );
-    expect(startModes).toEqual(["bypassPermissions"]);
+    await agent.setSessionMode({ sessionId: sourceId, modeId: "plan" });
 
     const response = await agent.unstable_forkSession({
       sessionId: sourceId,
@@ -229,5 +232,75 @@ describe("a fork of a live session starts in its live mode (#1755)", () => {
 
     expect(startModes[1]).toBe("plan");
     expect(response.modes?.currentModeId).toBe("plan");
+  });
+
+  describe("a session last prompted in bypass, reopened (#1922)", () => {
+    const BYPASS = [user("p1", "bypassPermissions"), assistant("a1")];
+
+    async function stored(lines = BYPASS) {
+      const { ClaudeAcpAgent } = await import("../acp-agent.js");
+      const agent: ClaudeAcpAgentType = new ClaudeAcpAgent(
+        { sessionUpdate: async () => {} } as unknown as AcpClient,
+        { log: () => {}, error: () => {} },
+      );
+      const sessionId = randomUUID();
+      await fs.promises.writeFile(path.join(transcriptDir, `${sessionId}.jsonl`), lines.join("\n"));
+      return { agent, params: { sessionId, cwd: projectDir, mcpServers: [] } };
+    }
+    const modeOption = (response: { configOptions?: unknown }) =>
+      (response.configOptions as { id: string; currentValue: unknown }[]).find(
+        (option) => option.id === "mode",
+      )?.currentValue;
+
+    it.each(["loadSession", "resumeSession", "unstable_forkSession"] as const)(
+      "starts in the default mode on %s",
+      async (method) => {
+        const { agent, params } = await stored();
+
+        const response = await agent[method](params);
+
+        expect(startModes).toEqual(["default"]);
+        expect(response.modes?.currentModeId).toBe("default");
+        expect(modeOption(response)).toBe("default");
+      },
+    );
+
+    it("starts in the mode the user's settings give a new session", async () => {
+      await fs.promises.writeFile(
+        path.join(tempDir, "settings.json"),
+        JSON.stringify({ permissions: { defaultMode: "acceptEdits" } }),
+      );
+      const { agent, params } = await stored();
+
+      await agent.loadSession(params);
+
+      expect(startModes).toEqual(["acceptEdits"]);
+    });
+
+    it("still offers bypass, and goes to it when the client asks", async () => {
+      const { agent, params } = await stored();
+      const response = await agent.loadSession(params);
+      expect(response.modes?.availableModes.map((mode) => mode.id)).toContain("bypassPermissions");
+
+      const { configOptions } = await agent.setSessionConfigOption({
+        sessionId: params.sessionId,
+        configId: "mode",
+        value: "bypassPermissions",
+      });
+
+      expect(modeOption({ configOptions })).toBe("bypassPermissions");
+    });
+
+    it("keeps bypass when a live session is only started again", async () => {
+      const { agent, params } = await stored();
+      await agent.loadSession(params);
+      await agent.setSessionMode({ sessionId: params.sessionId, modeId: "bypassPermissions" });
+      const cwd = path.join(tempDir, "other");
+      await fs.promises.mkdir(cwd);
+
+      await agent.loadSession({ ...params, cwd });
+
+      expect(startModes).toEqual(["default", "bypassPermissions"]);
+    });
   });
 });
