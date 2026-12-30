@@ -54,3 +54,16 @@ When an ACP caller provides `settings` via `_meta.claudeCode.options.settings` i
 - The value must be valid JSON. Invalid JSON will cause session creation to fail with a parse error.
 - Only `modelOverrides` and `availableModels` keys are read; other keys in the JSON are ignored.
 - Both fields map directly to the Claude Agent SDK's `Settings` type.
+
+## Which model a session starts on
+
+The first of these that names a model, for new and reopened sessions alike:
+
+1. the client's `model` option (`_meta.claudeCode.options.model`)
+2. `ANTHROPIC_MODEL`, from the settings' `env` block or else the environment
+3. the model of the conversation being reopened
+4. `model` in the settings files
+5. Claude Code's default
+
+So a later change of `model` in the settings starts new sessions on it and leaves reopened
+conversations on the model they ran.
