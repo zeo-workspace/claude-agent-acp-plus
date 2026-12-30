@@ -1650,14 +1650,21 @@ export function unregisterHookCallback(toolUseID: string): void {
   delete toolUseCallbacks[toolUseID];
 }
 
-/* A callback for Claude Code that is called when receiving a PostToolUse hook */
+/**
+ * A callback for Claude Code that is called when receiving a PostToolUse hook.
+ *
+ * Claude Code pauses until a hook answers, for up to 10 minutes. The callbacks
+ * of this hook and of {@link createTaskHook} must therefore not wait for the
+ * client to read a session update (upstream #1944). The ACP SDK queues each
+ * update when it is sent, so their order does not depend on waiting.
+ */
 export const createPostToolUseHook =
-  (options?: { onEnterPlanMode?: () => Promise<void> }): HookCallback =>
+  (options?: { onEnterPlanMode?: () => void }): HookCallback =>
   async (input: any, toolUseID: string | undefined): Promise<{ continue: boolean }> => {
     if (input.hook_event_name === "PostToolUse") {
       // Handle EnterPlanMode tool - notify client of mode change after successful execution
       if (input.tool_name === "EnterPlanMode" && options?.onEnterPlanMode) {
-        await options.onEnterPlanMode();
+        options.onEnterPlanMode();
       }
 
       if (toolUseID) {
@@ -1684,7 +1691,8 @@ export const createPostToolUseHook =
 export const createTaskHook =
   (options: {
     taskState: TaskState;
-    onChange?: () => Promise<void>;
+    /** Called after the hook added or completed a task; must not wait for the client. */
+    onChange?: () => void;
     /** The child session of the subagent `agentId`, if it has one (upstream #1841). */
     childSession?: (agentId: string) => string | undefined;
   }): HookCallback =>
@@ -1706,12 +1714,12 @@ export const createTaskHook =
         status: "pending",
         description: input.task_description,
       });
-      if (options.onChange) await options.onChange();
+      options.onChange?.();
     } else if (input.hook_event_name === "TaskCompleted") {
       const existing = options.taskState.get(taskId);
       if (!existing || existing.status === "completed") return { continue: true };
       options.taskState.set(taskId, { ...existing, status: "completed" });
-      if (options.onChange) await options.onChange();
+      options.onChange?.();
     }
     return { continue: true };
   };

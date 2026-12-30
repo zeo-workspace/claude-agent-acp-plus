@@ -4762,9 +4762,10 @@ describe("stop reason propagation", () => {
     // Sent after a git push by CLI 2.1.356, and absent from the SDKMessage union of the pinned
     // SDK (0.3.351): it fell through to `unreachable`, whose line repeats the whole message.
     const errors: string[] = [];
+    const logs: string[] = [];
     const mockClient = { sessionUpdate: async () => {} } as unknown as AcpClient;
     const agent = new ClaudeAcpAgent(mockClient, {
-      log: () => {},
+      log: (msg: unknown) => logs.push(String(msg)),
       error: (msg: unknown) => errors.push(String(msg)),
     });
 
@@ -4774,8 +4775,10 @@ describe("stop reason propagation", () => {
         const { value: userMessage } = await iter.next();
         yield userEcho(userMessage);
         yield { type: "system", subtype: "vcs_state_changed", kind: "push", branch: "main" };
-        // One nobody knows is still reported, so a new message is not lost in silence.
-        yield { type: "system", subtype: "a_subtype_of_tomorrow" };
+        // One nobody knows is still named, once and without what it says: Claude
+        // Code sends internal ones for every turn (upstream #1942).
+        yield { type: "system", subtype: "task_summary", detail: "Reading the secret plan" };
+        yield { type: "system", subtype: "task_summary", detail: "Still reading" };
         yield createResultMessage({ subtype: "success", stop_reason: "end_turn", is_error: false });
         yield { type: "system", subtype: "session_state_changed", state: "idle" };
       }
@@ -4788,8 +4791,9 @@ describe("stop reason propagation", () => {
     });
 
     expect(response.stopReason).toBe("end_turn");
-    expect(errors.filter((e) => e.includes("Unexpected case"))).toEqual([
-      'Unexpected case: {"type":"system","subtype":"a_subtype_of_tomorrow"}',
+    expect(errors).toEqual([]);
+    expect(logs.filter((line) => /vcs_state|task_summary|secret/.test(line))).toEqual([
+      "[session/message] sessionId=test-session outcome=ignored type=system subtype=task_summary",
     ]);
   });
 
@@ -7578,13 +7582,22 @@ describe("session/close", () => {
     expect(session.abortController.signal.aborted).toBe(true);
   });
 
-  it("should throw when closing a non-existent session", async () => {
-    const agent = createMockAgent();
-
-    await expect(agent.closeSession({ sessionId: "non-existent" })).rejects.toThrow(
-      "Session not found",
-    );
-  });
+  // `__proto__` read `Object.prototype` as a session, and closing it marked every
+  // session of the process as ended (upstream #1874).
+  it.each(["non-existent", "__proto__", "constructor"])(
+    "should throw when closing %s, a session it does not hold",
+    async (sessionId) => {
+      const agent = createMockAgent();
+      try {
+        await expect(agent.closeSession({ sessionId })).rejects.toThrow("Session not found");
+        expect(Object.keys(Object.prototype)).toEqual([]);
+      } finally {
+        for (const key of Object.keys(Object.prototype)) {
+          delete (Object.prototype as unknown as Record<string, unknown>)[key];
+        }
+      }
+    },
+  );
 
   it("should not affect other sessions when closing one", async () => {
     const agent = createMockAgent();

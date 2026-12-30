@@ -1519,11 +1519,8 @@ export type Session = {
 };
 
 /** `system` messages of a CLI newer than the pinned SDK that this adapter has
- *  no use for. The CLI is often the user's own and updates on its own, so its
- *  messages run ahead of the SDK's types; without this, each one is an
- *  "Unexpected case" error line with the whole message in it.
- *  `vcs_state_changed` (seen from 2.1.356) follows a `git push` and carries the
- *  project's path and branch. A subtype nobody has read yet still gets the line. */
+ *  no use for and does not even name in the log (see the `default` case of the
+ *  consumer). `vcs_state_changed` (seen from 2.1.356) follows a `git push`. */
 const UNUSED_NEWER_SUBTYPES: ReadonlySet<string> = new Set(["vcs_state_changed"]);
 
 /** Result-message origin kinds that mark an AUTONOMOUS cycle — work the
@@ -2550,7 +2547,9 @@ export class ClaudeAcpAgent {
   private selectedAccount?: string;
 
   constructor(client: AcpClient, logger?: Logger) {
-    this.sessions = {};
+    // No prototype: the client's session id `__proto__` must not name
+    // `Object.prototype` (upstream #1874).
+    this.sessions = Object.create(null);
     this.client = client;
     this.logger = logger ?? console;
     this.exitPlan = new ExitPlanCoordinator<Session, Turn>({
@@ -2919,6 +2918,25 @@ export class ClaudeAcpAgent {
 
   async authenticate(_params: AuthenticateRequest): Promise<void> {
     if (_params.methodId === "gateway" || _params.methodId === "gateway-bedrock") {
+      const gateway = _params._meta?.gateway as
+        { baseUrl: string; headers?: unknown } | null | undefined;
+      // Some clients probe the method this way. It must succeed and change
+      // nothing: an active gateway login stays (upstream #1954).
+      if (gateway === undefined || gateway === null) return;
+      // Kept until every later session start otherwise, which it would break.
+      if (!isValidBaseUrl(gateway.baseUrl)) {
+        throw RequestError.invalidParams(
+          undefined,
+          "_meta.gateway.baseUrl must be a non-empty absolute http(s) URL.",
+        );
+      }
+      const { headers = {} } = gateway;
+      if (typeof headers !== "object" || headers === null || Array.isArray(headers)) {
+        throw RequestError.invalidParams(
+          undefined,
+          "_meta.gateway.headers must be an object of header names to values.",
+        );
+      }
       this.gatewayAuthRequest = _params as GatewayAuthRequest;
       return;
     }
@@ -4694,6 +4712,8 @@ export class ClaudeAcpAgent {
       for (const update of updates) await sendUpdate({ sessionId, update });
     };
 
+    /** The `system` subtypes this consumer logged as ignored. */
+    const ignoredSubtypes = new Set<unknown>();
     let pendingWorkerShutdown = false;
     const isCurrentConsumer = () => this.sessions[params.sessionId] === session;
     const sessionFailures = new SessionFailureController({
@@ -6721,9 +6741,22 @@ export class ClaudeAcpAgent {
                 await publishBackgroundTasks(message.tasks.filter((task) => !task.ambient));
                 session.taskFeedPublisher?.notify(session.taskFeed!.onLevel(message.tasks));
                 break;
-              default:
-                unreachable(message, this.logger);
+              default: {
+                // `never` checks that every subtype in the SDK's types has a case
+                // above. Claude Code also sends internal ones that the types leave
+                // out, such as `task_summary` (upstream #1942), and the user's own
+                // CLI can be newer than the SDK. Named once, without what they say:
+                // that can be the project's path or a summary of the work.
+                const internal: never = message;
+                const { subtype } = internal as { subtype?: unknown };
+                if (!ignoredSubtypes.has(subtype)) {
+                  ignoredSubtypes.add(subtype);
+                  this.logger.log(
+                    `[session/message] sessionId=${logValue(params.sessionId)} outcome=ignored type=system subtype=${logValue(String(subtype))}`,
+                  );
+                }
                 break;
+              }
             }
             break;
           case "result": {
@@ -10850,6 +10883,12 @@ export class ClaudeAcpAgent {
     // below) so the TaskCreated/TaskCompleted hook callbacks can close over
     // the same Map that the streaming message handler will read from.
     const taskState: TaskState = new Map();
+    // Not awaited by the task hooks (see `createPostToolUseHook`).
+    const publishTasks = () => {
+      this.publishTaskPlan(sessionId, taskState).catch((error) =>
+        this.logger.error(`Session ${sessionId}: failed to send the task plan:`, error),
+      );
+    };
 
     // Story 016: the grant store and the escalation registry are built before
     // the options for the same reason — the PermissionDenied and grant hooks
@@ -11107,9 +11146,14 @@ export class ClaudeAcpAgent {
               createPostToolUseHook({
                 // Claude Code reports the mode in a `status` frame too: the
                 // first of the two is recorded (upstream #1740).
-                onEnterPlanMode: async () => {
+                onEnterPlanMode: () => {
                   const entered = this.sessions[sessionId];
-                  if (entered) await this.sessionModes.modeReported(sessionId, entered, "plan");
+                  if (!entered) return;
+                  this.sessionModes
+                    .modeReported(sessionId, entered, "plan")
+                    .catch((error) =>
+                      this.logger.error(`Session ${sessionId}: failed to report plan mode:`, error),
+                    );
                 },
               }),
             ],
@@ -11138,7 +11182,8 @@ export class ClaudeAcpAgent {
                         typeof input.agent_id === "string" &&
                         typeof input.cwd === "string"
                       ) {
-                        await childSessions
+                        // Not awaited, as every hook here (see `createPostToolUseHook`).
+                        childSessions
                           .reportCwd(input.agent_id, input.cwd, params.cwd)
                           .catch((error) =>
                             this.logger.error(
@@ -11167,7 +11212,7 @@ export class ClaudeAcpAgent {
             hooks: [
               createTaskHook({
                 taskState,
-                onChange: () => this.publishTaskPlan(sessionId, taskState),
+                onChange: publishTasks,
                 // Upstream #1841: a subagent with a child session keeps its tasks there.
                 childSession: (agentId) =>
                   this.childSessions?.isChild(agentId) ? agentId : undefined,
@@ -11181,7 +11226,7 @@ export class ClaudeAcpAgent {
             hooks: [
               createTaskHook({
                 taskState,
-                onChange: () => this.publishTaskPlan(sessionId, taskState),
+                onChange: publishTasks,
                 // Upstream #1841: a subagent with a child session keeps its tasks there.
                 childSession: (agentId) =>
                   this.childSessions?.isChild(agentId) ? agentId : undefined,
@@ -13644,10 +13689,13 @@ export function toAcpNotifications(
                   sessionUpdate: "tool_call_update",
                   ...editDiff,
                 };
-                await client.sessionUpdate({
-                  sessionId,
-                  update,
-                });
+                // Not awaited: a client that stopped reading must not hold the
+                // hook (see `createPostToolUseHook`).
+                client
+                  .sessionUpdate({ sessionId, update })
+                  .catch((error) =>
+                    logger.error(`Session ${sessionId}: failed to send a tool update:`, error),
+                  );
               },
             });
           }

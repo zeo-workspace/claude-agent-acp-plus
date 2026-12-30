@@ -89,6 +89,39 @@ describe("authorization", () => {
     );
   });
 
+  it("changes nothing on a gateway login without a gateway (upstream #1954)", async () => {
+    const [agent] = await createAgentMock();
+
+    // Some clients probe the method this way: it succeeds.
+    await agent.authenticate({ methodId: "gateway" });
+    expect(agent.gatewayAuthRequest).toBeUndefined();
+    await agent.authenticate({
+      methodId: "gateway",
+      _meta: { gateway: { baseUrl: "https://gateway.example", headers: {} } },
+    });
+    await agent.authenticate({ methodId: "gateway" });
+    await agent.authenticate({ methodId: "gateway-bedrock", _meta: {} });
+
+    expect(agent.gatewayAuthRequest).toMatchObject({
+      methodId: "gateway",
+      _meta: { gateway: { baseUrl: "https://gateway.example" } },
+    });
+  });
+
+  it.each([
+    ["no baseUrl", {}],
+    ["a baseUrl that is no web address", { baseUrl: "file:///etc/passwd" }],
+    ["headers that are no object", { baseUrl: "https://gateway.example", headers: "x: y" }],
+    ["a string", "https://gateway.example"],
+  ])("refuses a gateway login with %s", async (_what, gateway) => {
+    const [agent] = await createAgentMock();
+
+    await expect(
+      agent.authenticate({ methodId: "gateway", _meta: { gateway } }),
+    ).rejects.toMatchObject({ code: -32602 });
+    expect(agent.gatewayAuthRequest).toBeUndefined();
+  });
+
   it("uses gateway env after anthropic gateway auth", async () => {
     const [agent, mockQuery] = await createAgentMock();
 
